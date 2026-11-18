@@ -426,6 +426,9 @@ export interface DsApi {
   /** 面板被呼出时触发，界面据此重新量高度、拉文案、把焦点收回输入框 */
   onQuickShown: (callback: () => void) => void
 
+  /** 窗口真正拿到系统焦点后触发；渲染层据此再把光标放回输入框 */
+  onQuickFocused: (callback: () => void) => void
+
   /** 订阅主进程推来的对话事件 */
   onQuickEvent: (callback: (event: QuickEvent) => void) => void
 }

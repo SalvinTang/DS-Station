@@ -34,6 +34,7 @@ const zh = {
   'theme.light': '浅色',
   'theme.dark': '深色',
   'settings.version': '版本号',
+  'settings.checkUpdate': '检查更新',
   'settings.cancel': '取消',
 
   // ── 时间选项 ──
@@ -186,6 +187,7 @@ const en: Record<MessageKey, string> = {
   'theme.light': 'Light',
   'theme.dark': 'Dark',
   'settings.version': 'Version',
+  'settings.checkUpdate': 'Check for updates',
   'settings.cancel': 'Cancel',
 
   'time.never': 'Never',

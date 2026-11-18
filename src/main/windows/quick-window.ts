@@ -254,7 +254,15 @@ export class QuickWindow {
           skipTransformProcessType: true,
         })
         this.window.moveTop()
+        /*
+         * 面板收起时如果主窗口没显示，会执行 app.hide()。
+         * 再次用快捷键唤出时，单纯 window.focus() 不一定能把隐藏的
+         * accessory 进程带到前台，于是窗口看着出来了、键盘焦点却还在
+         * 别的 App 里。先激活进程，再聚焦窗口，并让渲染层补一次输入框聚焦。
+         */
+        app.focus({ steal: true })
         this.window.focus()
+        this.send('ds:quick-focus')
       }, 80)
     }, 120)
 

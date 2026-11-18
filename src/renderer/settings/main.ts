@@ -42,7 +42,11 @@ const resetSelect = el<HTMLSelectElement>('resetAfter')
 const languageSelect = el<HTMLSelectElement>('language')
 const themeSelect = el<HTMLSelectElement>('theme')
 const versionEl = el('version')
+const checkUpdateButton = el<HTMLButtonElement>('checkUpdate')
 const statusEl = el('status')
+
+/** 「检查更新」固定指向 Releases 页面 */
+const RELEASES_URL = 'https://github.com/SalvinTang/DS-Station/releases'
 
 // ── 时间选项（默认 10 分钟）────────────────────────────────────
 
@@ -209,6 +213,10 @@ themeSelect.addEventListener('change', () => {
   void window.ds?.setTheme(themeSelect.value as ThemeSetting)
 })
 
+checkUpdateButton.addEventListener('click', () => {
+  window.ds?.openExternal(RELEASES_URL)
+})
+
 // ── 初始化 ────────────────────────────────────────────────────
 
 async function init(): Promise<void> {
@@ -225,6 +233,7 @@ async function init(): Promise<void> {
   lbLanguage.textContent = t('settings.language')
   lbTheme.textContent = t('settings.theme')
   lbVersion.textContent = t('settings.version')
+  checkUpdateButton.textContent = t('settings.checkUpdate')
   hintHotkey.textContent = t('settings.hotkeyHint')
   hintNewChat.textContent = t('settings.newChatShortcutHint')
   hintHistory.textContent = t('settings.historyShortcutHint')

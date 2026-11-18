@@ -463,6 +463,32 @@ function focusInput(): void {
   input.focus({ preventScroll: true })
 }
 
+/**
+ * 面板刚被唤出时，系统焦点可能晚于界面事件到达。
+ * 这里在短时间内重试几次，等窗口真正成为前台后把光标落到输入框。
+ */
+let showFocusTimer: number | undefined
+let showFocusAttempts = 0
+
+function focusInputAfterShow(): void {
+  if (showFocusTimer !== undefined) {
+    window.clearTimeout(showFocusTimer)
+    showFocusTimer = undefined
+  }
+  showFocusAttempts = 0
+
+  const tick = (): void => {
+    showFocusTimer = undefined
+    input.focus({ preventScroll: true })
+    const ready = document.hasFocus() && document.activeElement === input
+    if (ready || showFocusAttempts >= 16) return
+    showFocusAttempts += 1
+    showFocusTimer = window.setTimeout(tick, 50)
+  }
+
+  tick()
+}
+
 function isPressed(element: Element | null): boolean {
   return element?.getAttribute('aria-pressed') === 'true'
 }
@@ -2901,6 +2927,16 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
       }
       removeThinking()
 
+      /*
+       * 已经渲染过页面 HTML 的气泡，不能被一次没有 HTML 的增量
+       * 降级成纯文本（网页收尾重排时偶尔会读到空 HTML）。
+       * 等下一次带 HTML 的更新即可。
+       */
+      if (!event.html && streamingBody.classList.contains('md')) {
+        updateScrollButton()
+        break
+      }
+
       const group = streamingBody.closest('.msg-group') as HTMLElement | null
       const bodyWasEmpty = !(streamingBody.textContent || '').trim()
       renderAiContent(streamingBody, event.text, event.html)
@@ -3619,8 +3655,11 @@ window.ds?.onQuickShown(() => {
   applyHistoryPanel(false)
   autosize()
   updateScrollButton()
-  input.focus()
+  focusInputAfterShow()
 })
+
+// 主进程确认窗口已经拿到系统焦点后，再补一次（解决首次唤出焦点还在别的 App）
+window.ds?.onQuickFocused(() => focusInputAfterShow())
 
 // 焦点一回到窗口，光标就落在输入框里（从别的 App 切回来、重新唤出都算）
 window.addEventListener('focus', focusInput)

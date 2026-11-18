@@ -87,6 +87,10 @@ const api: DsApi = {
     ipcRenderer.on('ds:quick-shown', () => callback())
   },
 
+  onQuickFocused: (callback: () => void) => {
+    ipcRenderer.on('ds:quick-focus', () => callback())
+  },
+
   onQuickEvent: (callback: (event: QuickEvent) => void) => {
     ipcRenderer.on('ds:quick-event', (_sender, event: QuickEvent) => callback(event))
   },
