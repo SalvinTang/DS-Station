@@ -43,6 +43,8 @@ interface AttachmentSource {
 
 const pending = new Map<string, PendingAttachment>()
 const historySources = new Map<string, AttachmentSource>()
+/** 应用自己生成、可以安全删除的临时附件（用户选择的文件绝不能删） */
+const generatedIds = new Set<string>()
 
 /** 已成功注入网页输入区的附件，按注入顺序排列（失败的文件没有卡片） */
 const injectedOrder: string[] = []
@@ -298,6 +300,38 @@ async function validatePaths(
   return { attachments, rejected }
 }
 
+/**
+ * 应用自己生成一个临时文本附件（终端捕获用）。
+ *
+ * 仍然走 validatePaths，确保网页的 input.accept 真的接受这个扩展名；
+ * 生成的文件会记进 generatedIds，移除/清空附件时自动删除。
+ */
+export async function createGeneratedTextAttachment(
+  name: string,
+  content: string,
+  accept: string,
+  labels: { title: string; filter: string; button: string },
+): Promise<AttachmentPickResult> {
+  await ensureTempDir()
+
+  const base = basename(name)
+  const stem = base.replace(/\.[^.]+$/, '') || 'terminal'
+  const ext = extensionOf(base) || 'md'
+  const unique = `${stem}-${randomBytes(3).toString('hex')}.${ext}`
+  const path = join(TEMP_DIR, unique)
+
+  await fs.writeFile(path, content, { encoding: 'utf8', mode: 0o600 })
+
+  const result = await validatePaths([path], accept, labels)
+  if (!result.attachments.length) {
+    await removeFile(path)
+    return result
+  }
+
+  generatedIds.add(result.attachments[0].id)
+  return result
+}
+
 export async function pickAttachments(
   parent: BrowserWindow,
   accept: string,
@@ -359,7 +393,9 @@ export function setAttachmentRetrying(id: string): void {
 
 export function removePendingAttachment(id: string): number {
   const index = getPendingAttachmentIndex(id)
+  const attachment = pending.get(id)
   pending.delete(id)
+  if (generatedIds.delete(id) && attachment) void removeFile(attachment.path)
   const injectedIndex = injectedOrder.indexOf(id)
   if (injectedIndex >= 0) injectedOrder.splice(injectedIndex, 1)
   const sentIndex = sentOrder.indexOf(id)
@@ -383,7 +419,10 @@ export function markAttachmentsSent(ids: string[]): void {
     const oldest = sentOrder.shift()
     if (!oldest) break
     const attachment = pending.get(oldest)
-    if (attachment?.sent) pending.delete(oldest)
+    if (attachment?.sent) {
+      pending.delete(oldest)
+      if (generatedIds.delete(oldest)) void removeFile(attachment.path)
+    }
     const injectedIndex = injectedOrder.indexOf(oldest)
     if (injectedIndex >= 0) injectedOrder.splice(injectedIndex, 1)
   }
@@ -401,9 +440,19 @@ export function getPendingAttachments(ids: string[]): PendingAttachment[] {
 }
 
 export function clearPendingAttachments(): void {
+  cleanupGeneratedAttachments()
   pending.clear()
   injectedOrder.length = 0
   sentOrder.length = 0
+}
+
+/** 退出时删除应用自己生成的临时文件；用户选择的文件不会动 */
+export function cleanupGeneratedAttachments(): void {
+  for (const id of generatedIds) {
+    const attachment = pending.get(id)
+    if (attachment) void removeFile(attachment.path)
+  }
+  generatedIds.clear()
 }
 
 export function registerHistoryAttachments(messages: HistoryMessage[]): void {

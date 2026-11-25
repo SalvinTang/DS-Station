@@ -337,7 +337,10 @@ export class QuickWindow {
     }
   }
 
-  /** 空态下输入折行时向上长高，夹在 100–200 之间 */
+  /**
+   * 空态下输入折行/附件托盘变化时向上长高，夹在 100–200 之间。
+   * 保持底边不动，只把顶边上移。
+   */
   applyHeight(height: number): void {
     // 历史弹框开着的时候窗口是临时撑高的，别让输入框的自动高度把它收回去
     if (this.mode !== 'empty' || this.historyOpen) return

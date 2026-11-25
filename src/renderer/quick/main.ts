@@ -39,6 +39,10 @@ const MAX_HISTORY_ITEMS = 50
 const TEXTAREA_MIN = 28
 /** 输入框之外的固定开销：外框描边 2 + 上下 padding 15/7 + 工具栏 36 */
 const COMPOSER_CHROME = 60
+/** 空态里输入框和工具栏之间的固定间距（对应 CSS 的 toolbar margin-top: 12px） */
+const EMPTY_TOOLBAR_GAP = 12
+/** 空态附件托盘的高度（卡片 56 + 上下 padding），用于先扩窗口再显示卡片 */
+const EMPTY_TRAY_RESERVE = 70
 /** 窗口最高 200，输入框最多占 138，再多就出滚动条 */
 const TEXTAREA_MAX = MAX_WINDOW_HEIGHT - COMPOSER_CHROME
 
@@ -122,6 +126,7 @@ const FILE_ICONS = {
   doc: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true">${FILE_BASE.replace('CURRENT_COLOR', '#418CFF')}<path d="M8.10132 12.6846H19.8948" stroke="white" stroke-width="1.6"></path><path d="M8.10132 16.4688H19.8948" stroke="white" stroke-width="1.6"></path><path d="M8.10132 20.252H16.0199" stroke="white" stroke-width="1.6"></path></svg>`,
   sheet: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true">${FILE_BASE.replace('CURRENT_COLOR', '#3FB67F')}<g fill="white"><rect x="9.3879" y="11.6172" width="4.24569" height="4.24569" rx=".458674"></rect><rect x="9.3879" y="16.5879" width="4.24569" height="4.24569" rx=".458674"></rect><rect x="14.3665" y="11.6172" width="4.24569" height="4.24569" rx=".458674"></rect><rect x="14.3665" y="16.5879" width="4.24569" height="4.24569" rx=".458674"></rect></g></svg>`,
   presentation: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true">${FILE_BASE.replace('CURRENT_COLOR', '#FB8E34')}<g fill="white"><path d="M12.922 21.2661C15.337 21.2661 17.294 19.3088 17.294 16.8943H12.922V12.5225C10.508 12.5225 8.55 14.4798 8.55 16.8943C8.55 19.3088 10.508 21.2661 12.922 21.2661Z"></path><path d="M14.089 10.3672C17.049 10.3672 19.45 12.7674 19.45 15.7283H14.089V10.3672Z"></path></g></svg>`,
+  terminal: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="2" y="3" width="24" height="22" rx="5" fill="#2C2C2E"></rect><path d="M7.5 10.2l3.7 3.3-3.7 3.3M13.5 17h6.5" stroke="#3FB67F" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg>`,
 }
 const IMAGE_PLACEHOLDER_ICON = `
   <svg viewBox="0 0 1244 1024" fill="none" aria-hidden="true">
@@ -179,7 +184,7 @@ function applyMessages(): void {
 
   // 胶囊里显示的是短标签，完整名称留在 title / aria-label
   if (deepThinkLabel) deepThinkLabel.textContent = t('quick.deepThinkShort')
-  if (smartSearchLabel) smartSearchLabel.textContent = t('quick.smartSearchShort')
+  if (appLabel) appLabel.textContent = t('quick.appApply')
   if (historyLabel) historyLabel.textContent = t('quick.history')
   if (historyEmpty) historyEmpty.textContent = t('quick.noHistory')
   if (searchPanelTitle) searchPanelTitle.textContent = t('quick.searchResults')
@@ -201,7 +206,7 @@ function applyMessages(): void {
 
   const labelled: [Element | null, string][] = [
     [deepThinkButton, 'quick.deepThink'],
-    [smartSearchButton, 'quick.smartSearch'],
+    [appButton, 'quick.appApply'],
     [historyButton, 'quick.history'],
     [sendButton, 'quick.send'],
     [attachButton, 'quick.attach'],
@@ -244,9 +249,9 @@ const attachmentPanelBody = document.getElementById('attachmentPanelBody') as HT
 
 const input = document.getElementById('input') as HTMLTextAreaElement
 const deepThinkButton = document.getElementById('deepThink')
-const smartSearchButton = document.getElementById('smartSearch')
+const appButton = document.getElementById('appApply') as HTMLButtonElement
 const deepThinkLabel = document.getElementById('deepThinkLabel')
-const smartSearchLabel = document.getElementById('smartSearchLabel')
+const appLabel = document.getElementById('appApplyLabel')
 const cancelEditButton = document.getElementById('cancelEdit') as HTMLButtonElement
 const modifyEditButton = document.getElementById('modifyEdit') as HTMLButtonElement
 const sendButton = document.getElementById('send') as HTMLButtonElement
@@ -273,6 +278,11 @@ const searchPanelList = document.getElementById('searchPanelList') as HTMLElemen
 let searchPanelOpen = false
 /** 本地待发送附件 */
 let attachments: AttachmentInfo[] = []
+/** 托盘首次出现前，先为它预留的空态窗口高度 */
+let trayReserveHeight = 0
+/** 正在等窗口长高；多个附件操作共用同一次预留 */
+let trayReservePromise: Promise<boolean> | null = null
+let trayReserveToken = 0
 /** 刚点发送、还没收到 answer-start 的附件；发送前置失败时用来恢复托盘 */
 let pendingSubmission: AttachmentInfo[] | null = null
 /** 用户消息组 → 原始文字和附件，修改消息时用来回填 */
@@ -367,14 +377,21 @@ let topbarTimer: number | undefined
 
 // ── 输入框自适应 ──────────────────────────────────────────────
 
-function autosize(): void {
+function autosize(): number | null {
   input.style.height = 'auto'
   const natural = input.scrollHeight
   const trayHeight = attachmentTray.hidden ? 0 : attachmentTray.offsetHeight
-  // 空态窗口最高 200：有附件托盘时要把输入框上限让出来，否则整个 composer 会溢出
+  // 提示条有 -2px 上边距和 7px 下边距，offsetHeight 不含外边距
+  const noticeHeight = attachmentNotice.hidden ? 0 : attachmentNotice.offsetHeight + 5
+  // 托盘尚未显示时用 trayReserveHeight 先占位，等窗口长高后再把卡片放进来
+  const extraHeight = trayHeight + noticeHeight + trayReserveHeight
+  // 空态窗口最高 200：输入框、固定间距、托盘/提示条都要算进去，否则 composer 会溢出
   const maxInput =
-    mode === 'empty' && trayHeight > 0
-      ? Math.max(TEXTAREA_MIN, MAX_WINDOW_HEIGHT - COMPOSER_CHROME - trayHeight)
+    mode === 'empty'
+      ? Math.max(
+          TEXTAREA_MIN,
+          MAX_WINDOW_HEIGHT - COMPOSER_CHROME - EMPTY_TOOLBAR_GAP - extraHeight,
+        )
       : TEXTAREA_MAX
   const height = Math.min(Math.max(natural, TEXTAREA_MIN), maxInput)
 
@@ -382,19 +399,76 @@ function autosize(): void {
   // 达到上限后不再长高，改为出滚动条（设计稿原文）
   input.style.overflowY = natural > height ? 'auto' : 'hidden'
 
+  let windowHeight: number | null = null
   if (mode === 'empty') {
-    // 空态：附件托盘让窗口在基础高度上再向上顶出 70px，夹在 100–200 之间。
+    // 空态：附件托盘/提示条让窗口在基础高度上再向上顶出，夹在 100–200 之间。
     // 主进程负责保持底边不动、只把顶边上移
     const baseHeight = Math.min(
       MAX_WINDOW_HEIGHT,
-      Math.max(MIN_WINDOW_HEIGHT, COMPOSER_CHROME + height),
+      Math.max(MIN_WINDOW_HEIGHT, COMPOSER_CHROME + EMPTY_TOOLBAR_GAP + height),
     )
-    const windowHeight = Math.min(MAX_WINDOW_HEIGHT, baseHeight + trayHeight)
+    windowHeight = Math.min(MAX_WINDOW_HEIGHT, baseHeight + extraHeight)
     window.ds?.resizeQuickWindow(windowHeight)
   }
 
   if (historyOpen) placeHistoryPanel()
   placeMessagesFade()
+  return windowHeight
+}
+
+/** 等渲染层真正拿到目标窗口高度；只等 IPC 返回不够，布局可能还没更新 */
+function waitForWindowHeight(target: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const started = performance.now()
+    const tick = (): void => {
+      if (Math.abs(window.innerHeight - target) <= 1) {
+        resolve(true)
+        return
+      }
+      if (performance.now() - started >= 250) {
+        resolve(false)
+        return
+      }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
+/**
+ * 托盘第一次出现时，先把空态窗口向上撑出托盘空间，等窗口真的变高后
+ * 再让调用方把卡片放进来。这样输入框和工具栏不会被新内容挤出屏幕。
+ */
+function reserveTraySpaceIfNeeded(): Promise<boolean> {
+  if (mode !== 'empty' || historyOpen || !attachmentTray.hidden) {
+    return Promise.resolve(true)
+  }
+  if (trayReservePromise) return trayReservePromise
+
+  const token = ++trayReserveToken
+  trayReserveHeight = EMPTY_TRAY_RESERVE
+  const target = autosize()
+
+  if (target === null) {
+    trayReserveHeight = 0
+    return Promise.resolve(true)
+  }
+
+  trayReservePromise = waitForWindowHeight(target)
+    .then(() => token === trayReserveToken)
+    .finally(() => {
+      if (token === trayReserveToken) trayReservePromise = null
+    })
+
+  syncSendState()
+  return trayReservePromise
+}
+
+/** 取消正在等待的托盘预留（切形态/清空时） */
+function cancelTrayReserve(): void {
+  trayReserveToken += 1
+  trayReservePromise = null
+  trayReserveHeight = 0
 }
 
 /** 当前发送按钮是不是「停止」形态，避免每次输入都重写 innerHTML */
@@ -408,6 +482,10 @@ function syncSendState(): void {
     attachButton.title =
       attachments.length >= 20 ? t('quick.attachLimit') : t('quick.attach')
     attachButton.setAttribute('aria-label', attachButton.title)
+    // 修改消息暂时不支持终端占位卡片，避免走编辑提交的附件解析
+    appButton.disabled = true
+    appButton.title = t('quick.appApply')
+    appButton.setAttribute('aria-label', appButton.title)
     syncEditButtonState()
     return
   }
@@ -423,7 +501,9 @@ function syncSendState(): void {
 
   // 生成中：发送按钮就是停止按钮，始终可点
   // 空闲时：没有文字也没有附件、或正在加载历史对话就禁用
-  const hasAttachmentError = attachments.some((attachment) => attachment.status === 'error')
+  const hasAttachmentError = attachments.some(
+    (attachment) => !attachment.terminal && attachment.status === 'error',
+  )
   sendButton.disabled =
     historyLoading ||
     Date.now() < attachmentSendBlockedUntil ||
@@ -435,6 +515,12 @@ function syncSendState(): void {
   attachButton.title =
     attachments.length >= 20 ? t('quick.attachLimit') : t('quick.attach')
   attachButton.setAttribute('aria-label', attachButton.title)
+  const hasTerminalDraft = attachments.some((attachment) => attachment.terminal)
+  appButton.disabled =
+    attachButton.disabled || hasTerminalDraft || trayReservePromise !== null
+  appButton.title =
+    attachments.length >= 20 ? t('quick.attachLimit') : t('quick.appApply')
+  appButton.setAttribute('aria-label', appButton.title)
 }
 
 function syncEditButtonState(): void {
@@ -500,6 +586,7 @@ function togglePressed(element: Element | null): void {
 // ── 上传附件 ──────────────────────────────────────────────────
 
 function attachmentMeta(attachment: AttachmentInfo): string {
+  if (attachment.terminal) return t('quick.terminalCardFormat')
   const label = attachment.ext ? attachment.ext.toLowerCase() : 'file'
   return `${label} ${formatAttachmentSize(attachment.size)}`
 }
@@ -518,6 +605,7 @@ function attachmentFailureText(attachment: AttachmentInfo): string {
 }
 
 function attachmentStatusText(attachment: AttachmentInfo): string {
+  if (attachment.terminal) return t('quick.terminalCardFormat')
   if (attachment.status === 'error') return attachmentFailureText(attachment)
   if (attachment.status === 'uploading' || attachment.status === 'parsing') {
     return t('quick.attachUploading')
@@ -526,6 +614,7 @@ function attachmentStatusText(attachment: AttachmentInfo): string {
 }
 
 function attachmentIconType(attachment: AttachmentInfo): keyof typeof FILE_ICONS {
+  if (attachment.terminal) return 'terminal'
   const ext = attachment.ext.toLowerCase()
   if (ext === 'pdf') return 'pdf'
   if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') return 'sheet'
@@ -581,6 +670,7 @@ function makeAttachmentCard(attachment: AttachmentInfo, options: { removable?: b
   const card = document.createElement('div')
   card.className = 'attach-card'
   card.dataset.attachmentId = attachment.id
+  if (attachment.terminal) card.classList.add('is-terminal')
   const retryable =
     !editing && attachment.status === 'error' && attachment.retryable === true
   if (attachment.status === 'error') card.classList.add('is-error')
@@ -649,6 +739,7 @@ function makeMessageAttachmentCard(attachment: AttachmentInfo): HTMLElement {
   card.type = 'button'
   card.className = 'msg-attachment'
   card.dataset.attachmentId = attachment.id
+  if (attachment.terminal) card.classList.add('is-terminal')
   const clickable = attachment.previewable && attachment.status !== 'error'
   if (attachment.status === 'error') card.classList.add('is-error')
   if (attachment.kind === 'image') {
@@ -706,9 +797,11 @@ let attachmentStatusUntil = 0
 function showAttachmentNotice(message: string): void {
   attachmentNotice.textContent = message
   attachmentNotice.hidden = false
+  autosize()
   window.clearTimeout(attachmentNoticeTimer)
   attachmentNoticeTimer = window.setTimeout(() => {
     attachmentNotice.hidden = true
+    autosize()
   }, 4200)
 }
 
@@ -730,7 +823,12 @@ function renderAttachmentTray(): void {
   for (const attachment of attachments) {
     attachmentTray.appendChild(makeAttachmentCard(attachment, { removable: true }))
   }
-  attachmentTray.hidden = attachments.length === 0
+
+  const visible = attachments.length > 0
+  // 托盘已经显示后，实际托盘高度接管预留高度，避免 70+70 重复计算
+  if (visible) trayReserveHeight = 0
+  attachmentTray.hidden = !visible
+
   autosize()
   syncSendState()
 }
@@ -740,10 +838,19 @@ function scheduleAttachmentStatusPoll(): void {
   const tick = async (): Promise<void> => {
     attachmentStatusTimer = 0
     const waiting =
-      attachments.some((attachment) => attachment.status === 'uploading' || attachment.status === 'parsing') ||
-      Date.now() < attachmentStatusUntil
+      attachments.some(
+        (attachment) =>
+          !attachment.terminal &&
+          (attachment.status === 'uploading' || attachment.status === 'parsing'),
+      ) || Date.now() < attachmentStatusUntil
     if (!waiting) return
-    const ids = attachments.map((attachment) => attachment.id)
+    /*
+     * 终端卡片是本地占位，主进程 pending 里没有它，必须排除在状态查询之外。
+     * 编辑模式保留它来维持下标对齐，但下面合并时会跳过。
+     */
+    const ids = attachments
+      .filter((attachment) => editing || !attachment.terminal)
+      .map((attachment) => attachment.id)
     const updates = editing
       ? await window.ds?.getEditAttachmentStatuses(ids)
       : await window.ds?.getAttachmentStatuses(ids)
@@ -754,6 +861,8 @@ function scheduleAttachmentStatusPoll(): void {
     const byId = new Map(updates.map((update) => [update.id, update]))
     let changed = false
     attachments = attachments.map((attachment) => {
+      // 终端卡片不会失败，也不参与上传状态
+      if (attachment.terminal) return attachment
       const update = byId.get(attachment.id)
       if (!update) return attachment
       if (
@@ -774,8 +883,11 @@ function scheduleAttachmentStatusPoll(): void {
     // 状态没变时绝不重建卡片，否则鼠标悬浮会被 500ms 轮询打断
     if (changed) renderAttachmentTray()
     const stillWaiting =
-      attachments.some((attachment) => attachment.status === 'uploading' || attachment.status === 'parsing') ||
-      Date.now() < attachmentStatusUntil
+      attachments.some(
+        (attachment) =>
+          !attachment.terminal &&
+          (attachment.status === 'uploading' || attachment.status === 'parsing'),
+      ) || Date.now() < attachmentStatusUntil
     if (stillWaiting) attachmentStatusTimer = window.setTimeout(tick, 500)
   }
   attachmentStatusTimer = window.setTimeout(() => void tick(), 400)
@@ -802,12 +914,32 @@ function removeAttachment(id: string): void {
   } else {
     void window.ds?.removeAttachment(id)
   }
+
+  const wasLast = attachments.length === 1
   attachments = attachments.filter((attachment) => attachment.id !== id)
   if (activeAttachmentId === id) closeAttachmentPanel()
+
+  if (wasLast && mode === 'empty') {
+    /*
+     * 先让卡片从界面消失，外框保持当前高度一帧；
+     * 下一帧再收回窗口，收起时输入框和按钮仍然贴底不动。
+     */
+    trayReserveHeight = EMPTY_TRAY_RESERVE
+    renderAttachmentTray()
+    requestAnimationFrame(() => {
+      if (mode !== 'empty' || attachments.length) return
+      if (trayReserveHeight !== EMPTY_TRAY_RESERVE) return
+      trayReserveHeight = 0
+      autosize()
+    })
+    return
+  }
+
   renderAttachmentTray()
 }
 
 function clearAttachments(): void {
+  cancelTrayReserve()
   attachments = []
   pendingSubmission = null
   attachmentStatusUntil = 0
@@ -816,10 +948,14 @@ function clearAttachments(): void {
   attachmentTray.replaceChildren()
   attachmentTray.hidden = true
   closeAttachmentPanel()
+  autosize()
   syncSendState()
 }
 
-function appendAcceptedAttachments(result: AttachmentPickResult, notifyRejected: boolean): void {
+async function appendAcceptedAttachments(
+  result: AttachmentPickResult,
+  notifyRejected: boolean,
+): Promise<void> {
   const remaining = Math.max(0, 20 - attachments.length)
   const accepted = result.attachments.slice(0, remaining)
   attachments.push(...accepted)
@@ -829,6 +965,12 @@ function appendAcceptedAttachments(result: AttachmentPickResult, notifyRejected:
     showAttachmentNotice(t('quick.attachRejected', { n: count }))
   }
   if (!accepted.length) return
+
+  // 先撑高窗口，再显示托盘；期间附件上传已经在后台开始
+  await reserveTraySpaceIfNeeded()
+  if (!accepted.some((item) => attachments.some((attachment) => attachment.id === item.id))) {
+    return
+  }
   attachmentStatusUntil = Date.now() + 30_000
   renderAttachmentTray()
   scheduleAttachmentStatusPoll()
@@ -849,11 +991,41 @@ async function pickAttachments(): Promise<void> {
       showAttachmentNotice(result.error)
       return
     }
-    appendAcceptedAttachments(result, true)
+    await appendAcceptedAttachments(result, true)
   } finally {
     attachPicking = false
     syncSendState()
   }
+}
+
+/**
+ * 点击终端按钮只在托盘里放一张占位卡片。
+ * 真正的 Terminal 内容在用户点发送时才读取、生成 md 并上传。
+ */
+async function addTerminalPlaceholder(): Promise<void> {
+  if (editing || editSubmitting || busy || stopping || historyLoading) return
+  if (attachments.some((attachment) => attachment.terminal)) return
+  if (attachments.length >= 20) {
+    showAttachmentNotice(t('quick.attachLimit'))
+    return
+  }
+
+  // 终端卡片永远排在附件托盘最前面
+  attachments.unshift({
+    id: `terminal-draft-${crypto.randomUUID()}`,
+    name: t('quick.terminalCardName'),
+    size: 0,
+    ext: 'md',
+    kind: 'text',
+    previewable: false,
+    status: 'ready',
+    terminal: true,
+  })
+
+  // 先把窗口向上撑出托盘空间，确认真的长高后，再把卡片放进来
+  await reserveTraySpaceIfNeeded()
+  if (!attachments.some((attachment) => attachment.terminal)) return
+  renderAttachmentTray()
 }
 
 // ── 历史对话弹框 ─────────────────────────────────────────────
@@ -2076,6 +2248,7 @@ function closeAttachmentPanel(keepWindow = false): void {
 
 attachmentPanelClose.addEventListener('click', () => closeAttachmentPanel())
 attachButton.addEventListener('click', () => void pickAttachments())
+appButton.addEventListener('click', addTerminalPlaceholder)
 cancelEditButton.addEventListener('click', () => void cancelEdit())
 modifyEditButton.addEventListener('click', submitEdit)
 
@@ -2099,7 +2272,7 @@ document.addEventListener('paste', (event) => {
     }
     const result = await window.ds?.importAttachment(path)
     if (!result) return
-    appendAcceptedAttachments(result, false)
+    void appendAcceptedAttachments(result, false)
   })()
 })
 
@@ -2564,6 +2737,7 @@ function showContinueButton(): void {
  */
 function applyMode(next: QuickMode): void {
   if (mode === next) return
+  cancelTrayReserve()
   if (historyOpen) applyHistoryPanel(false)
   mode = next
   app.dataset.mode = next
@@ -2719,7 +2893,9 @@ function submitEdit(): void {
   if (!text && attachments.length === 0) return
   if (
     attachments.some(
-      (attachment) => attachment.status === 'error' || attachment.status === 'uploading',
+      (attachment) =>
+        !attachment.terminal &&
+        (attachment.status === 'error' || attachment.status === 'uploading'),
     )
   ) {
     showAttachmentNotice(t('quick.attachProcessing'))
@@ -2735,7 +2911,8 @@ function submitEdit(): void {
     text,
     attachmentIds,
     deepThink: isPressed(deepThinkButton),
-    smartSearch: isPressed(smartSearchButton),
+    // 「智能搜索」已从面板移除，固定保持开启
+    smartSearch: true,
   })
 }
 
@@ -2833,11 +3010,21 @@ function submit(): void {
    * 和网页保持一致：只要还有异常附件，就不能发送。
    * 用户必须移除异常文件，或者点击「重新上传」成功后才能继续。
    */
-  if (selectedAttachments.some((attachment) => attachment.status === 'error')) {
+  if (
+    selectedAttachments.some(
+      (attachment) => !attachment.terminal && attachment.status === 'error',
+    )
+  ) {
     showAttachmentSendError()
     return
   }
-  if (selectedAttachments.some((a) => a.status === 'uploading' || a.status === 'parsing')) {
+  if (
+    selectedAttachments.some(
+      (attachment) =>
+        !attachment.terminal &&
+        (attachment.status === 'uploading' || attachment.status === 'parsing'),
+    )
+  ) {
     showAttachmentNotice(t('quick.attachProcessing'))
     return
   }
@@ -2856,12 +3043,16 @@ function submit(): void {
    */
   const enteringContent = mode === 'empty'
 
-  const smartSearch = isPressed(smartSearchButton)
+  const terminalCapture = selectedAttachments.some((attachment) => attachment.terminal)
   const payload: QuickSubmitPayload = {
     text,
-    attachmentIds: selectedAttachments.map((attachment) => attachment.id),
+    attachmentIds: selectedAttachments
+      .filter((attachment) => !attachment.terminal)
+      .map((attachment) => attachment.id),
+    terminalCapture,
     deepThink: isPressed(deepThinkButton),
-    smartSearch,
+    // 「智能搜索」已从面板移除，固定保持开启
+    smartSearch: true,
     // 空态发出的消息 = 新对话的第一条，主进程会先开新会话
     startNewChat: enteringContent,
   }
@@ -3376,7 +3567,6 @@ document.addEventListener('keydown', (event) => {
 })
 
 deepThinkButton?.addEventListener('click', () => togglePressed(deepThinkButton))
-smartSearchButton?.addEventListener('click', () => togglePressed(smartSearchButton))
 historyButton?.addEventListener('click', () => requestHistoryToggle())
 
 // 历史列表滚到接近底部：按需再向页面要一屏（不显示 loading）

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DEEPSEEK_URL } from '../shared/constants'
 import { translate, type Language, type MessageKey } from '../shared/i18n'
 import type {
+  AttachmentPickResult,
   HistoryEntry,
   HistoryMessage,
   HotkeyUpdateResult,
@@ -21,6 +22,8 @@ import { setQuitting } from './app-state'
 import {
   closeAttachmentPreview,
   createAttachmentBridge,
+  createGeneratedTextAttachment,
+  cleanupGeneratedAttachments,
   clearHistoryAttachments,
   clearPendingAttachments,
   getPendingAttachmentIndex,
@@ -48,6 +51,12 @@ import {
   unregisterAllHotkeys,
 } from './shortcut'
 import { StartupFlow } from './startup'
+import {
+  buildTerminalMarkdown,
+  captureTerminalText,
+  terminalCaptureFileName,
+  type TerminalCaptureError,
+} from './terminal-capture'
 import { createTray, trayDebugState } from './tray'
 import { GUIDE_STEP, GuideWindow } from './windows/guide-window'
 import { MainWindow } from './windows/main-window'
@@ -224,6 +233,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => setQuitting(true))
   app.on('will-quit', () => {
     unregisterAllHotkeys()
+    cleanupGeneratedAttachments()
     void closeAttachmentPreview()
   })
 
@@ -389,6 +399,11 @@ if (!app.requestSingleInstanceLock()) {
     // 设置窗口自检：开窗、读界面、试一次改键
     if (process.env.DS_SETTINGS_TEST === '1') {
       runSettingsSelfCheck()
+    }
+
+    // 终端捕获自检：只点按钮、看提示，不会发消息
+    if (process.env.DS_TERMINAL_TEST === '1') {
+      void runTerminalCaptureSelfCheck(quickWindow)
     }
 
     // 端到端对话自检：真的往 DeepSeek 发一条消息，盯页面和快捷窗口的变化
@@ -1211,7 +1226,7 @@ function resetEditSession(): void {
   editAttachmentIds.clear()
 }
 
-function startAttachmentPreparation(ids: string[]): void {
+function startAttachmentPreparation(ids: string[], skipChatSwitch = false): void {
   const batch = getPendingAttachments(ids)
   if (!batch.length) return
 
@@ -1246,7 +1261,7 @@ function startAttachmentPreparation(ids: string[]): void {
     }
     try {
       if (epoch !== attachmentQueueEpoch) return
-      if (!editing) {
+      if (!editing && !skipChatSwitch) {
         if (activeHistoryId) {
           const target = activeHistoryId
           activeHistoryId = null
@@ -1501,6 +1516,62 @@ async function streamAnswer(
  * 注意这里**没有**任何一步是"我们自己请求 DeepSeek"：
  * 真正的网络交互全由网页完成，我们只是在旁边操作它的界面。
  */
+/**
+ * 发送时真正抓取 Terminal.app 内容，生成临时 md 附件。
+ * 失败时返回带 error 的空结果，由调用方决定如何提示。
+ */
+async function createTerminalCaptureAttachment(): Promise<AttachmentPickResult> {
+  const lang = currentLanguage()
+  if (!mainWindow) {
+    return { attachments: [], rejected: [], error: translate(lang, 'quick.terminalFailed') }
+  }
+
+  const capture = await captureTerminalText()
+  if (!capture.ok || !capture.content) {
+    const keys: Record<TerminalCaptureError, MessageKey> = {
+      unsupported: 'quick.terminalFailed',
+      'not-running': 'quick.terminalNotRunning',
+      'no-window': 'quick.terminalNoWindow',
+      permission: 'quick.terminalPermission',
+      empty: 'quick.terminalEmpty',
+      failed: 'quick.terminalFailed',
+    }
+    return {
+      attachments: [],
+      rejected: [],
+      error: translate(lang, keys[capture.error ?? 'failed']),
+    }
+  }
+
+  const page = new DeepSeekPage(mainWindow.pageView)
+  const accept = await page.readFileAccept()
+  if (!accept) {
+    return { attachments: [], rejected: [], error: translate(lang, 'quick.terminalFailed') }
+  }
+
+  const capturedAt = new Date()
+  const markdown = buildTerminalMarkdown(capture.content, {
+    truncated: capture.truncated === true,
+    capturedAt,
+  })
+  const labels = {
+    title: translate(lang, 'quick.attachTitle'),
+    filter: translate(lang, 'quick.attachFilter'),
+    button: translate(lang, 'quick.attachOpen'),
+  }
+  const result = await createGeneratedTextAttachment(
+    terminalCaptureFileName(capturedAt),
+    markdown,
+    accept,
+    labels,
+  )
+
+  if (!result.attachments.length && result.rejected.some((item) => item.reason === 'format')) {
+    return { ...result, error: translate(lang, 'quick.terminalFormatUnsupported') }
+  }
+  return result
+}
+
 async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
   const win = mainWindow
   const quick = quickWindow
@@ -1512,12 +1583,32 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
   const viewEpoch = ++quickViewEpoch
 
   try {
-    const attachmentIds = Array.isArray(payload.attachmentIds) ? payload.attachmentIds : []
+    const requestedIds = Array.isArray(payload.attachmentIds) ? payload.attachmentIds : []
+    const attachmentIds = [...requestedIds]
+    let terminalAttachmentId: string | null = null
+
+    /*
+     * 终端卡片点击时不抓内容；真正点发送后才抓取、生成 md、上传，
+     * 等网页确认附件可用后再点发送。
+     */
+    if (payload.terminalCapture) {
+      const terminal = await createTerminalCaptureAttachment()
+      const generated = terminal.attachments[0]
+      if (!generated) {
+        throw new Error(
+          terminal.error || translate(currentLanguage(), 'quick.terminalFailed'),
+        )
+      }
+      terminalAttachmentId = generated.id
+      attachmentIds.push(generated.id)
+    }
+
     const attachments = getPendingAttachments(attachmentIds)
     if (attachments.length !== attachmentIds.length) {
       throw new Error('附件选择已失效，请重新选择')
     }
-    await Promise.all(attachmentIds.map((id) => attachmentPrep.get(id) ?? Promise.resolve()))
+    // 普通附件在选择时就已经开始注入，先等它们完成；终端附件稍后再注入
+    await Promise.all(requestedIds.map((id) => attachmentPrep.get(id) ?? Promise.resolve()))
     /*
      * 空态发出的消息 = 新对话的第一条。
      * 必须先把 DeepSeek 切到新会话，否则会接着主窗口里正在看的会话写。
@@ -1559,6 +1650,13 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
     } else if (!attachments.length) {
       throw new Error('没有可发送的内容')
     }
+
+    /*
+     * 新对话/历史会话已经切好，现在把发送时才生成的终端附件注入网页。
+     * skipChatSwitch=true：上面已经处理过会话切换，别再切一次。
+     */
+    if (terminalAttachmentId) startAttachmentPreparation([terminalAttachmentId], true)
+    await Promise.all(attachmentIds.map((id) => attachmentPrep.get(id) ?? Promise.resolve()))
 
     if (attachments.length) {
       const sendable = attachments.filter(
@@ -2918,6 +3016,47 @@ async function runChatSelfCheck(
   await delay(1500)
   console.log('[对话测试] 主窗口隐藏后唤出:', JSON.stringify(await readDom()))
   win.show()
+}
+
+/**
+ * 终端占位卡片自检：点一下快捷面板里的按钮。
+ * 只加卡片，不读取 Terminal、不发消息。
+ */
+async function runTerminalCaptureSelfCheck(quick: QuickWindow | null): Promise<void> {
+  await delay(5000)
+  if (!quick) {
+    console.log('[终端测试] 没有快捷窗口')
+    process.exit(1)
+  }
+
+  quick.show()
+  await delay(1200)
+  try {
+    await quick.window.webContents.executeJavaScript(
+      `document.getElementById('appApply').click(); true`,
+    )
+    await delay(700)
+    const probe = await quick.window.webContents.executeJavaScript(`(() => {
+      const card = document.querySelector('#attachmentTray .attach-card.is-terminal')
+      return {
+        button: document.getElementById('appApply').title,
+        notice: document.getElementById('attachmentNotice').hidden
+          ? ''
+          : document.getElementById('attachmentNotice').textContent,
+        cards: document.querySelectorAll('#attachmentTray .attach-card').length,
+        name: card?.querySelector('.attach-name')?.textContent || '',
+        meta: card?.querySelector('.attach-meta')?.textContent || '',
+      }
+    })()`)
+    console.log('[终端测试]', JSON.stringify(probe))
+    writeFileSync(
+      '/tmp/ds-terminal-capture.png',
+      (await quick.window.webContents.capturePage()).toPNG(),
+    )
+  } catch (error) {
+    console.log('[终端测试] 失败:', String(error))
+  }
+  process.exit(0)
 }
 
 /** 走一遍快捷窗口的完整生命周期 */

@@ -124,6 +124,8 @@ export interface AttachmentInfo {
   thumbnailUrl?: string
   /** 历史附件在文件服务上的签名路径；只给主进程预览使用 */
   signedPath?: string
+  /** 终端捕获占位卡片：发送时才真正生成 md 并上传 */
+  terminal?: boolean
 }
 
 export interface RejectedAttachment {
@@ -220,6 +222,8 @@ export interface QuickSubmitPayload {
   text: string
   /** 主进程 pickAttachments 返回的本地附件 id；提交时由主进程解析 */
   attachmentIds?: string[]
+  /** 发送时临时抓取 Terminal.app 内容并生成 md 附件 */
+  terminalCapture?: boolean
   /** 「深度思考」开关 */
   deepThink: boolean
   /** 「智能搜索」开关 */

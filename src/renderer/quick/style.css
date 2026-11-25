@@ -1405,9 +1405,26 @@ body {
 /* 空态：整个窗口就是输入框，描边和圆角由输入框自己画 */
 .app[data-mode='empty'] .composer {
   flex: 1;
+  /*
+   * 底部对齐：附件托盘/提示条把窗口向上撑高时，输入框和工具栏的屏幕位置
+   * 保持不动，只有托盘从上方展开。若用默认 flex-start，长高过程中输入框
+   * 会跟着窗口顶部移动，看起来就是面板抖一下。
+   */
+  justify-content: flex-end;
+  /* 窗口还没长高时允许内容向上溢出（被窗口裁掉），不要撑着 composer 变高 */
+  min-height: 0;
   border: 1px solid var(--empty-border);
   border-radius: 20px;
   background: var(--frame-empty);
+}
+
+/*
+ * 空态 100px 最小高度比内容多出 12px。原来靠 toolbar 的 margin-top:auto
+ * 吸收；改成固定 12px 后，窗口长高过程中这段空隙不会被压缩，输入框不会
+ * 先下沉再回弹。
+ */
+.app[data-mode='empty'] .toolbar {
+  margin-top: 12px;
 }
 
 /* 有内容态：输入框是浮在外框里的圆角块，四周各留 10px */
@@ -1790,6 +1807,15 @@ body {
   background: var(--hover-bg);
 }
 
+.tool-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.tool-btn:disabled:hover {
+  background: var(--tool-bg);
+}
+
 /* 设计稿：白色是关闭状态，蓝色是开启状态 */
 .tool-btn[aria-pressed='true'] {
   background: var(--tool-bg-active);
@@ -2169,6 +2195,7 @@ body {
 /* ── 上传附件 ───────────────────────────────────────────────── */
 
 .attachment-tray {
+  flex: none;
   display: flex;
   gap: 8px;
   align-items: stretch;
@@ -2212,6 +2239,15 @@ body {
 
 .attach-card.is-error {
   border-color: #f25a5a;
+}
+
+/* 终端占位卡片：只展示 Terminal，不显示 md 和文件大小 */
+.attach-card.is-terminal {
+  border-color: rgba(63, 182, 127, 0.5);
+}
+
+.attach-card.is-terminal .attach-meta {
+  color: #3fb67f;
 }
 
 .attach-card.is-retryable {
@@ -2388,6 +2424,14 @@ body {
   border-color: var(--tool-border-active);
 }
 
+.msg-attachment.is-terminal {
+  border-color: rgba(63, 182, 127, 0.5);
+}
+
+.msg-attachment.is-terminal .attach-meta {
+  color: #3fb67f;
+}
+
 .msg-attachment .attach-file-icon {
   width: 20px;
   height: 20px;
@@ -2475,6 +2519,7 @@ body {
 }
 
 .attachment-notice {
+  flex: none;
   margin: -2px 1px 7px;
   padding: 6px 8px;
   border: 1px solid rgba(242, 90, 90, 0.35);
