@@ -189,8 +189,15 @@ export class QuickWindow {
      * ⌥Space 切换、Esc、顶栏关闭按钮。
      */
 
-    // 用户拖动/移动窗口后，底边位置变了，长高的基准也要跟着变
+    /*
+     * 只有用户手动拖动时才更新底边基准。
+     *
+     * 程序自己的 setBounds 也会触发 move 事件；如果这里无条件更新，
+     * 高度变化过程中拿到的中间 bounds 会污染 bottomY，后续长高/缩回
+     * 就会用错误的底边，表现为窗口先向上/下跳再回位。
+     */
     this.window.on('move', () => {
+      if (!this.dragOrigin) return
       const bounds = this.window.getBounds()
       this.bottomY = bounds.y + bounds.height
     })
@@ -464,6 +471,9 @@ export class QuickWindow {
   endDrag(): void {
     if (!this.dragOrigin) return
     this.dragOrigin = null
+    // move 事件可能在拖拽结束后才到；这里以最终 bounds 显式收口
+    const bounds = this.window.getBounds()
+    this.bottomY = bounds.y + bounds.height
     this.persistBounds()
   }
 
