@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { TERMINAL_CAPTURE_MAX_CHARS } from '../shared/constants'
 import type { TerminalWindowInfo, TerminalWindowListResult } from '../shared/types'
 
 /**
@@ -19,8 +20,6 @@ const execFileAsync = promisify(execFile)
 const OSASCRIPT = '/usr/bin/osascript'
 const PS = '/bin/ps'
 const MAX_BUFFER = 2 * 1024 * 1024
-
-export const TERMINAL_CAPTURE_CHARS = 20_000
 
 export type TerminalCaptureError =
   | 'unsupported'
@@ -147,21 +146,43 @@ end tell
 }
 
 /**
- * 抓取指定 Terminal 窗口当前标签页的可见内容。
+ * 抓取指定 Terminal 窗口当前标签页的滚动内容。
  * 不传 windowId 时抓前台窗口；只取最后 maxChars 个字符。
+ *
+ * Terminal 的 `history` 是整个滚动缓冲区（`contents` 只有当前可见屏幕）。
+ * 完整 history 可能非常大，所以先让 AppleScript 只返回末尾一小段
+ * （maxChars 的 4 倍 + 余量），保证 osascript 的 stdout 远低于 2MB；
+ * 返回前再按 Unicode 字符精确截到最后 maxChars 个。
  */
 export async function captureTerminalText(
-  maxChars = TERMINAL_CAPTURE_CHARS,
   windowId?: string,
+  maxChars = TERMINAL_CAPTURE_MAX_CHARS,
 ): Promise<TerminalCaptureResult> {
   if (process.platform !== 'darwin') return { ok: false, error: 'unsupported' }
   if (!(await isTerminalRunning())) return { ok: false, error: 'not-running' }
 
   const target = windowId && /^\d+$/.test(windowId) ? `window id ${windowId}` : 'front window'
+  /*
+   * AppleScript 按字符截取；留 4 倍余量：
+   * - emoji 等 UTF-16 代理对会让「原始字符数」大于最终 Unicode 字符数；
+   * - 终端里的 ANSI 控制序列清理后也会变短。
+   * 20k 时最多返回约 80k 字符，UTF-8 下也远低于 2MB。
+   */
+  const scriptLimit = maxChars * 4 + 4096
   const script = `
 tell application "Terminal"
   if (count of windows) is 0 then return "__DS_NO_WINDOW__"
-  return contents of selected tab of ${target} as text
+  set t to selected tab of ${target}
+  set h to history of t
+  if h is missing value then set h to ""
+  if h is "" then set h to contents of t as text
+  set total to length of h
+  if total > ${scriptLimit} then
+    set snippet to text (total - ${scriptLimit} + 1) thru -1 of h
+  else
+    set snippet to h
+  end if
+  return (total as text) & linefeed & snippet
 end tell
 `
 
@@ -169,14 +190,32 @@ end tell
   if (!result.ok) return { ok: false, error: result.error }
   const stdout = result.stdout
 
-  if (stdout.includes('__DS_NO_WINDOW__')) return { ok: false, error: 'no-window' }
+  // 只认脚本本身返回的哨兵，不能被终端历史里恰好出现的同名字符串误伤
+  if (stdout.trim() === '__DS_NO_WINDOW__') return { ok: false, error: 'no-window' }
 
-  const cleaned = stripTerminalControl(stdout).replace(/[ \t]+$/gm, '').trimEnd()
+  /*
+   * 第一行是 history 的原始长度，后面才是截取后的正文。
+   * 这样即使正文被裁剪，也能准确判断是否提示「已截取」。
+   */
+  let originalChars: number | null = null
+  let raw = stdout
+  const firstLineEnd = stdout.indexOf('\n')
+  if (firstLineEnd > 0) {
+    const head = stdout.slice(0, firstLineEnd).trim()
+    if (/^\d+$/.test(head)) {
+      originalChars = Number(head)
+      raw = stdout.slice(firstLineEnd + 1)
+    }
+  }
+
+  const cleaned = stripTerminalControl(raw).replace(/[ \t]+$/gm, '').trimEnd()
   if (!cleaned) return { ok: false, error: 'empty' }
 
   const chars = Array.from(cleaned)
-  const truncated = chars.length > maxChars
-  const content = (truncated ? chars.slice(-maxChars) : chars).join('')
+  // AppleScript 侧裁过，或清理后仍超过 maxChars，都算截取
+  const scriptClipped = originalChars !== null && originalChars > scriptLimit
+  const truncated = scriptClipped || chars.length > maxChars
+  const content = chars.length > maxChars ? chars.slice(-maxChars).join('') : cleaned
 
   return {
     ok: true,
@@ -206,12 +245,12 @@ export function terminalCaptureFileName(date = new Date()): string {
 
 export function buildTerminalMarkdown(
   content: string,
-  options: { truncated: boolean; capturedAt?: Date },
+  options: { truncated: boolean; capturedAt?: Date; maxChars?: number },
 ): string {
   const date = options.capturedAt ?? new Date()
   const fence = fenceFor(content)
   const note = options.truncated
-    ? `已截取最后 ${TERMINAL_CAPTURE_CHARS} 个字符`
+    ? `已截取最后 ${options.maxChars ?? TERMINAL_CAPTURE_MAX_CHARS} 个字符`
     : '完整内容'
 
   return [

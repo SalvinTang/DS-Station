@@ -1,7 +1,7 @@
 import { BrowserWindow, dialog, nativeImage } from 'electron'
 import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import { createReadStream, promises as fs } from 'node:fs'
+import { createReadStream, promises as fs, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -18,6 +18,7 @@ import {
   classifyAttachment,
   extensionOf,
 } from '../shared/attachments'
+import { TERMINAL_GENERATED_MAX_FILES } from '../shared/constants'
 import { getDeepseekSession } from './session'
 
 export const MAX_ATTACHMENTS = 20
@@ -55,6 +56,10 @@ const MAX_SENT_PENDING = 300
 const execFileAsync = promisify(execFile)
 const SIPS = '/usr/bin/sips'
 const TEMP_DIR = join(tmpdir(), 'ds-station-attachments')
+/** 终端生成的 md 单独放一个目录，便于数量限制和退出清空 */
+const GENERATED_TEXT_DIR = join(TEMP_DIR, 'generated-text')
+/** 旧版本直接放在 TEMP_DIR 里的终端文件名 */
+const LEGACY_TERMINAL_MD = /^terminal-.*\.md$/i
 const MAX_THUMB_BYTES = 48 * 1024
 const MAX_THUMB_HARD_BYTES = 96 * 1024
 const FALLBACK_DECODE_MAX_BYTES = 8 * 1024 * 1024
@@ -300,6 +305,74 @@ async function validatePaths(
   return { attachments, rejected }
 }
 
+async function ensureGeneratedTextDir(): Promise<void> {
+  await ensureTempDir()
+  await fs.mkdir(GENERATED_TEXT_DIR, { recursive: true, mode: 0o700 })
+}
+
+function removeIdFromOrder(id: string): void {
+  const injectedIndex = injectedOrder.indexOf(id)
+  if (injectedIndex >= 0) injectedOrder.splice(injectedIndex, 1)
+  const sentIndex = sentOrder.indexOf(id)
+  if (sentIndex >= 0) sentOrder.splice(sentIndex, 1)
+}
+
+/** 文件被数量限制淘汰后，同时丢掉对应的 pending 记录，避免留下无效卡片 */
+function forgetPendingByPath(path: string): void {
+  for (const [id, attachment] of pending) {
+    if (attachment.path !== path) continue
+    pending.delete(id)
+    generatedIds.delete(id)
+    removeIdFromOrder(id)
+  }
+}
+
+/**
+ * 只保留最近 maxKeep 个生成的 md。
+ * 在新建文件前调用，确保新文件写入后总数不超过上限。
+ */
+async function pruneGeneratedTextFiles(maxKeep: number): Promise<void> {
+  await ensureGeneratedTextDir()
+
+  const paths = new Set<string>()
+
+  try {
+    for (const name of await fs.readdir(GENERATED_TEXT_DIR)) {
+      if (name.toLowerCase().endsWith('.md')) paths.add(join(GENERATED_TEXT_DIR, name))
+    }
+  } catch {
+    // 目录不存在
+  }
+
+  // 兼容旧版本直接在 TEMP_DIR 里生成的 md，把它们也计入总数
+  try {
+    for (const name of await fs.readdir(TEMP_DIR)) {
+      if (LEGACY_TERMINAL_MD.test(name)) paths.add(join(TEMP_DIR, name))
+    }
+  } catch {
+    // 目录不存在
+  }
+
+  const files: Array<{ path: string; mtimeMs: number }> = []
+  for (const path of paths) {
+    try {
+      const stat = await fs.stat(path)
+      if (stat.isFile()) files.push({ path, mtimeMs: stat.mtimeMs })
+    } catch {
+      // 已被别的流程删除
+    }
+  }
+
+  files.sort((a, b) => a.mtimeMs - b.mtimeMs)
+  const excess = files.length - Math.max(0, maxKeep)
+  for (let i = 0; i < excess; i += 1) {
+    const file = files[i]
+    if (!file) break
+    await removeFile(file.path)
+    forgetPendingByPath(file.path)
+  }
+}
+
 /**
  * 应用自己生成一个临时文本附件（终端捕获用）。
  *
@@ -312,13 +385,15 @@ export async function createGeneratedTextAttachment(
   accept: string,
   labels: { title: string; filter: string; button: string },
 ): Promise<AttachmentPickResult> {
-  await ensureTempDir()
+  await ensureGeneratedTextDir()
+  // 先给新文件腾位置，保证写入后目录里的 md 不超过上限
+  await pruneGeneratedTextFiles(TERMINAL_GENERATED_MAX_FILES - 1)
 
   const base = basename(name)
   const stem = base.replace(/\.[^.]+$/, '') || 'terminal'
   const ext = extensionOf(base) || 'md'
   const unique = `${stem}-${randomBytes(3).toString('hex')}.${ext}`
-  const path = join(TEMP_DIR, unique)
+  const path = join(GENERATED_TEXT_DIR, unique)
 
   await fs.writeFile(path, content, { encoding: 'utf8', mode: 0o600 })
 
@@ -446,13 +521,42 @@ export function clearPendingAttachments(): void {
   sentOrder.length = 0
 }
 
-/** 退出时删除应用自己生成的临时文件；用户选择的文件不会动 */
+/**
+ * 删除应用自己生成的临时文件；用户选择的文件不会动。
+ * 用同步删除，保证应用退出时文件一定被清掉。
+ */
 export function cleanupGeneratedAttachments(): void {
   for (const id of generatedIds) {
     const attachment = pending.get(id)
-    if (attachment) void removeFile(attachment.path)
+    if (!attachment) continue
+    try {
+      rmSync(attachment.path, { force: true })
+    } catch {
+      // 已经不在了
+    }
   }
   generatedIds.clear()
+
+  // 清空整个生成目录（包括不在 pending 里的残留文件）
+  try {
+    rmSync(GENERATED_TEXT_DIR, { recursive: true, force: true })
+  } catch {
+    // 目录还没创建过
+  }
+
+  // 兼容旧版本直接把 terminal-*.md 放在 TEMP_DIR 的布局
+  try {
+    for (const name of readdirSync(TEMP_DIR)) {
+      if (!LEGACY_TERMINAL_MD.test(name)) continue
+      try {
+        rmSync(join(TEMP_DIR, name), { force: true })
+      } catch {
+        // 忽略单个文件失败
+      }
+    }
+  } catch {
+    // TEMP_DIR 不存在
+  }
 }
 
 export function registerHistoryAttachments(messages: HistoryMessage[]): void {

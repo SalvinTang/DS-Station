@@ -1,7 +1,7 @@
 import { app, clipboard, dialog, ipcMain, nativeTheme, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DEEPSEEK_URL } from '../shared/constants'
+import { DEEPSEEK_URL, TERMINAL_GENERATED_MAX_FILES } from '../shared/constants'
 import { translate, type Language, type MessageKey } from '../shared/i18n'
 import type {
   AttachmentPickResult,
@@ -1587,7 +1587,7 @@ async function createTerminalCaptureAttachment(
     return { attachments: [], rejected: [], error: translate(lang, 'quick.terminalFailed') }
   }
 
-  const capture = await captureTerminalText(20_000, windowId)
+  const capture = await captureTerminalText(windowId)
   if (!capture.ok || !capture.content) {
     const keys: Record<TerminalCaptureError, MessageKey> = {
       unsupported: 'quick.terminalFailed',
@@ -1651,6 +1651,13 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
     const terminalTargets = Array.isArray(payload.terminalTargets)
       ? payload.terminalTargets.filter((id): id is string => typeof id === 'string')
       : []
+    if (terminalTargets.length > TERMINAL_GENERATED_MAX_FILES) {
+      throw new Error(
+        translate(currentLanguage(), 'quick.terminalLimit', {
+          n: TERMINAL_GENERATED_MAX_FILES,
+        }),
+      )
+    }
 
     /*
      * 终端卡片点击时不抓内容；真正点发送后才按卡片对应的窗口抓取、
