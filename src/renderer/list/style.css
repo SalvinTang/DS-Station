@@ -1,0 +1,305 @@
+/*
+ * 独立列表窗口。
+ *
+ * 样式取自快捷窗口里的历史 / 终端气泡：外框、圆角、颜色、
+ * 尾巴和行高保持一致。窗口本身紧贴气泡 + 13px 尾巴，
+ * 所以这里不需要任何透明留白。
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --history-bg: #ffffff;
+  --history-border: #e6e6e6;
+  --text: #1b1b1f;
+  --placeholder: #999999;
+  --hover-bg: rgba(0, 0, 0, 0.06);
+  --user-bubble: #edf3fe;
+  --user-bubble-fg: #0f1115;
+  --shadow-popover:
+    0 0 0 0.5px rgba(0, 0, 0, 0.04),
+    0 2px 8px rgba(0, 0, 0, 0.05),
+    0 10px 30px rgba(0, 0, 0, 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --history-bg: #1b1b1f;
+    --history-border: #3a3a3d;
+    --text: #ffffff;
+    --placeholder: #999999;
+    --hover-bg: rgba(255, 255, 255, 0.08);
+    --user-bubble: #2c2c2e;
+    --user-bubble-fg: #f9fafb;
+    --shadow-popover:
+      0 0 0 0.5px rgba(255, 255, 255, 0.06),
+      0 2px 8px rgba(0, 0, 0, 0.3),
+      0 12px 34px rgba(0, 0, 0, 0.45);
+  }
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  font-family: 'PingFang SC', -apple-system, 'Helvetica Neue', sans-serif;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.list-panel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  /* 不要 overflow:hidden：尾巴在面板盒子外面，会被裁掉 */
+  overflow: visible;
+
+  border: 1px solid var(--history-border);
+  border-radius: 10px;
+  background: var(--history-bg);
+  box-shadow: var(--shadow-popover);
+}
+
+/* 固定高度：内容多少都不会让窗口在出现后改尺寸，也就没有高度跳变 */
+.list-panel[data-kind='history'] {
+  height: 166px;
+}
+
+.list-panel[data-kind='terminal'] {
+  height: 182px;
+}
+
+/* 指向「历史 / 应用」胶囊的小尾巴，位置由主进程按按钮中心算 */
+.list-panel::before,
+.list-panel::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-color: transparent;
+  pointer-events: none;
+}
+
+.list-panel::before {
+  left: calc(var(--tail-x, 96px) - 1px);
+  border-width: 13px 8px 0 8px;
+  border-top-color: var(--history-border);
+}
+
+.list-panel::after {
+  left: var(--tail-x, 96px);
+  border-width: 12px 7px 0 7px;
+  border-top-color: var(--history-bg);
+}
+
+/* ── 历史 ────────────────────────────────────────────────── */
+
+.history-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.history-view[hidden] {
+  display: none;
+}
+
+.history-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 9px;
+}
+
+.list-panel.loading .history-list {
+  min-height: 120px;
+}
+
+.history-item {
+  display: block;
+  width: 100%;
+  height: 30px;
+  flex: none;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 30px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.history-item:hover {
+  background: var(--hover-bg);
+}
+
+.history-item.selected {
+  background: var(--user-bubble);
+  color: var(--user-bubble-fg);
+}
+
+.history-empty {
+  display: none;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--placeholder);
+}
+
+.list-panel.empty .history-list {
+  display: none;
+}
+
+.list-panel.empty .history-empty {
+  display: flex;
+}
+
+/* ── 终端 ────────────────────────────────────────────────── */
+
+.terminal-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminal-view[hidden] {
+  display: none;
+}
+
+.terminal-panel-head {
+  position: relative;
+  flex: none;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 30px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.terminal-head-icon {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+}
+
+.terminal-head-icon svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.terminal-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 0 0 8px 8px;
+}
+
+.terminal-item {
+  position: relative;
+  width: 100%;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 30px 0 30px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.terminal-item:hover,
+.terminal-item.selected {
+  background: var(--hover-bg);
+}
+
+.terminal-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-item-action {
+  position: absolute;
+  right: 10px;
+  width: 12px;
+  height: 12px;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  pointer-events: none;
+}
+
+.terminal-item-action svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+.terminal-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 30px;
+  color: var(--placeholder);
+  font-size: 12px;
+  line-height: 30px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.terminal-empty[hidden] {
+  display: none;
+}
+
+/* 滚动条和快捷窗口里保持一致 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.24);
+  }
+}

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import type { TerminalWindowInfo, TerminalWindowListResult } from '../shared/types'
 
 /**
  * 读取 macOS Terminal.app 当前前台窗口的内容。
@@ -25,6 +26,7 @@ export type TerminalCaptureError =
   | 'unsupported'
   | 'not-running'
   | 'no-window'
+  | 'window-closed'
   | 'permission'
   | 'empty'
   | 'failed'
@@ -71,24 +73,10 @@ async function isTerminalRunning(): Promise<boolean> {
   }
 }
 
-/**
- * 抓取 Terminal.app 当前前台窗口、当前标签页的可见内容。
- * 只取最后 maxChars 个字符（按 Unicode 码点计数，避免截断 emoji）。
- */
-export async function captureTerminalText(
-  maxChars = TERMINAL_CAPTURE_CHARS,
-): Promise<TerminalCaptureResult> {
-  if (process.platform !== 'darwin') return { ok: false, error: 'unsupported' }
-  if (!(await isTerminalRunning())) return { ok: false, error: 'not-running' }
-
-  const script = `
-tell application "Terminal"
-  if (count of windows) is 0 then return "__DS_NO_WINDOW__"
-  return contents of selected tab of front window as text
-end tell
-`
-
-  let stdout = ''
+/** 执行一段 AppleScript，并把常见错误归类 */
+async function runTerminalScript(
+  script: string,
+): Promise<{ ok: true; stdout: string } | { ok: false; error: TerminalCaptureError }> {
   try {
     // 首次调用会弹 macOS 的自动化授权框，给用户足够时间确认
     const result = await execFileAsync(OSASCRIPT, ['-e', script], {
@@ -96,7 +84,7 @@ end tell
       maxBuffer: MAX_BUFFER,
       encoding: 'utf8',
     })
-    stdout = result.stdout || ''
+    return { ok: true, stdout: result.stdout || '' }
   } catch (error) {
     const detail = String(
       (error as { stderr?: string; message?: string }).stderr ||
@@ -106,9 +94,80 @@ end tell
     if (/not authorized|not permitted|-1743|errAEEventNotPermitted/i.test(detail)) {
       return { ok: false, error: 'permission' }
     }
+    if (/window id|-1728|Can.t get window/i.test(detail)) {
+      return { ok: false, error: 'window-closed' }
+    }
     console.log('[终端捕获] AppleScript 失败:', detail.slice(0, 300))
     return { ok: false, error: 'failed' }
   }
+}
+
+/** 枚举当前真实存在的 Terminal 窗口（跳过失效的 window id） */
+export async function listTerminalWindows(): Promise<TerminalWindowListResult> {
+  if (process.platform !== 'darwin') {
+    return { windows: [], error: 'not-running' }
+  }
+  if (!(await isTerminalRunning())) {
+    return { windows: [], error: 'not-running' }
+  }
+
+  const script = `
+tell application "Terminal"
+  set output to ""
+  repeat with wi from 1 to (count of windows)
+    try
+      set w to window wi
+      set wid to (id of w) as text
+      set wname to (name of w) as text
+      set output to output & wid & (ASCII character 9) & wname & linefeed
+    end try
+  end repeat
+  return output
+end tell
+`
+
+  const result = await runTerminalScript(script)
+  if (!result.ok) {
+    return {
+      windows: [],
+      error: result.error === 'permission' ? 'permission' : 'failed',
+    }
+  }
+
+  const windows: TerminalWindowInfo[] = []
+  for (const line of result.stdout.split('\n')) {
+    const separator = line.indexOf('\t')
+    if (separator <= 0) continue
+    const id = line.slice(0, separator).trim()
+    const name = line.slice(separator + 1).trim()
+    if (!/^\d+$/.test(id)) continue
+    windows.push({ id, name: name || `Terminal ${windows.length + 1}` })
+  }
+  return { windows }
+}
+
+/**
+ * 抓取指定 Terminal 窗口当前标签页的可见内容。
+ * 不传 windowId 时抓前台窗口；只取最后 maxChars 个字符。
+ */
+export async function captureTerminalText(
+  maxChars = TERMINAL_CAPTURE_CHARS,
+  windowId?: string,
+): Promise<TerminalCaptureResult> {
+  if (process.platform !== 'darwin') return { ok: false, error: 'unsupported' }
+  if (!(await isTerminalRunning())) return { ok: false, error: 'not-running' }
+
+  const target = windowId && /^\d+$/.test(windowId) ? `window id ${windowId}` : 'front window'
+  const script = `
+tell application "Terminal"
+  if (count of windows) is 0 then return "__DS_NO_WINDOW__"
+  return contents of selected tab of ${target} as text
+end tell
+`
+
+  const result = await runTerminalScript(script)
+  if (!result.ok) return { ok: false, error: result.error }
+  const stdout = result.stdout
 
   if (stdout.includes('__DS_NO_WINDOW__')) return { ok: false, error: 'no-window' }
 

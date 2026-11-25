@@ -29,6 +29,7 @@
   /* 功能按钮（深度 / 搜索 / 历史）：未激活 / 已激活 */
   --tool-bg: #ffffff;
   --tool-border: #e6e6e6;
+  --terminal-card-border: #e4e5e9;
   --tool-fg: #0f1115;
   --tool-icon: #0f1115;
   --tool-bg-active: #e8f0fe;
@@ -105,6 +106,7 @@
 
     --tool-bg: #2c2c2e;
     --tool-border: #797979;
+    --terminal-card-border: #464647;
     --tool-fg: #f9fafb;
     --tool-icon: #f9fafb;
     --tool-bg-active: #34415b;
@@ -1437,17 +1439,6 @@ body {
   background: var(--composer-bg);
 }
 
-/*
- * 空态打开历史弹框：窗口临时向上让出空间。
- * 此时外框整体透明，输入框自己画成一块 400×100 的圆角面板，
- * 历史弹框浮在它上方 —— 和设计稿「输入框 + 上方弹框」的效果一致。
- */
-.app[data-mode='empty'].history-open .composer {
-  flex: none;
-  height: 100px;
-  margin-top: auto;
-}
-
 /* 历史消息按需加载时，顶部居中的三点等待 */
 .history-loader {
   position: absolute;
@@ -1480,124 +1471,6 @@ body {
   35% {
     opacity: 1;
   }
-}
-
-/* ── 历史对话弹框 ─────────────────────────────────────────── */
-
-.history-panel {
-  position: absolute;
-  left: 10px;
-  /* 具体位置由 main.ts 根据「历史」按钮计算，这里给个兜底 */
-  bottom: 53px;
-  z-index: 9;
-
-  width: 206px;
-  max-height: 166px;
-  display: flex;
-  flex-direction: column;
-
-  border: 1px solid var(--history-border);
-  border-radius: 10px;
-  background: var(--history-bg);
-  box-shadow: var(--shadow-popover);
-
-  opacity: 0;
-  transform: translateY(4px);
-  pointer-events: none;
-  transition: opacity 0.14s ease, transform 0.14s ease;
-}
-
-/*
- * 指向「历史」胶囊的小尾巴。
- * 用两个纯三角形拼出 1px 描边：外层是描边色，内层是气泡底色。
- * 底边与气泡底边齐平，不会伸进内容区遮挡文字。
- */
-.history-panel::before,
-.history-panel::after {
-  content: '';
-  position: absolute;
-  top: 100%;
-  width: 0;
-  height: 0;
-  border-style: solid;
-  border-color: transparent;
-  pointer-events: none;
-}
-
-.history-panel::before {
-  left: calc(var(--tail-x, 96px) - 1px);
-  border-width: 13px 8px 0 8px;
-  border-top-color: var(--history-border);
-}
-
-.history-panel::after {
-  left: var(--tail-x, 96px);
-  border-width: 12px 7px 0 7px;
-  border-top-color: var(--history-bg);
-}
-
-.history-panel[hidden] {
-  display: none;
-}
-
-.history-panel.open {
-  opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
-}
-
-.history-list {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-radius: 9px;
-}
-
-/* 等数据回来之前先撑住高度，避免弹框先缩成一条再长开 */
-.history-panel.loading .history-list {
-  min-height: 120px;
-}
-
-.history-item {
-  display: block;
-  width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  line-height: 30px;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-.history-item:hover {
-  background: var(--hover-bg);
-}
-
-.history-item.selected {
-  background: var(--user-bubble);
-  color: var(--user-bubble-fg);
-}
-
-.history-empty {
-  display: none;
-  padding: 24px 0;
-  text-align: center;
-  font-size: 12px;
-  color: var(--placeholder);
-}
-
-.history-panel.empty .history-list {
-  display: none;
-}
-
-.history-panel.empty .history-empty {
-  display: block;
 }
 
 /*
@@ -1796,6 +1669,11 @@ body {
   flex: none;
   color: var(--tool-icon);
   transition: color 0.14s ease;
+}
+
+#appApply svg {
+  width: 16px;
+  height: 16px;
 }
 
 .tool-label {
@@ -2241,13 +2119,25 @@ body {
   border-color: #f25a5a;
 }
 
-/* 终端占位卡片：只展示 Terminal，不显示 md 和文件大小 */
+/* 终端卡片：168×56、圆角 10，只展示窗口名和 Terminal */
 .attach-card.is-terminal {
-  border-color: rgba(63, 182, 127, 0.5);
+  width: 168px;
+  border-color: var(--terminal-card-border);
+  border-radius: 10px;
+}
+
+.attach-card.is-terminal .attach-file-icon svg {
+  width: 26px;
+  height: 26px;
+}
+
+.attach-card.is-terminal .attach-name {
+  font-size: 12px;
+  font-weight: 400;
 }
 
 .attach-card.is-terminal .attach-meta {
-  color: #3fb67f;
+  color: var(--muted);
 }
 
 .attach-card.is-retryable {
@@ -2425,11 +2315,12 @@ body {
 }
 
 .msg-attachment.is-terminal {
-  border-color: rgba(63, 182, 127, 0.5);
+  border-color: var(--terminal-card-border);
+  border-radius: 10px;
 }
 
 .msg-attachment.is-terminal .attach-meta {
-  color: #3fb67f;
+  color: var(--muted);
 }
 
 .msg-attachment .attach-file-icon {

@@ -6,6 +6,18 @@ export type ThemeSetting = 'system' | 'light' | 'dark'
 /** 功能引导的两个页面：1 欢迎 / 2 关联 DeepSeek */
 export type GuideStep = 1 | 2
 
+/** 一个可用的 Terminal 窗口 */
+export interface TerminalWindowInfo {
+  id: string
+  name: string
+}
+
+/** 枚举 Terminal 窗口的结果 */
+export interface TerminalWindowListResult {
+  windows: TerminalWindowInfo[]
+  error?: 'permission' | 'not-running' | 'failed'
+}
+
 /** 状态栏弹出菜单需要的数据 */
 export interface TrayState {
   loggedIn: boolean
@@ -24,6 +36,58 @@ export interface HistoryEntry {
   id: string
   title: string
 }
+
+/** 独立列表窗口当前显示的列表 */
+export type QuickListKind = 'history' | 'terminal'
+
+/**
+ * 列表尾巴要对准的按钮位置，单位是快捷窗口内的 CSS 像素。
+ * 列表是独立窗口，主进程据此把它贴到按钮上方。
+ */
+export interface QuickListAnchor {
+  /** 按钮中心相对快捷窗口左边 */
+  centerX: number
+  /** 按钮顶边相对快捷窗口顶边 */
+  top: number
+}
+
+export interface HistoryPanelOptions {
+  anchor: QuickListAnchor
+  /** 用快捷键打开时，列表第一项默认高亮 */
+  selectFirst?: boolean
+}
+
+export interface TerminalPanelOptions {
+  anchor: QuickListAnchor
+  windows: TerminalWindowInfo[]
+  error?: string | null
+  /** 快捷窗口里已经有卡片的终端 id，列表用减号表示 */
+  attachedIds: string[]
+}
+
+/** 主进程推给独立列表窗口的事件 */
+export type QuickListEvent =
+  | {
+      type: 'init'
+      kind: QuickListKind
+      /** 历史列表：数据回来前先显示 loading */
+      loading?: boolean
+      /** 历史列表：第一条默认高亮 */
+      selectFirst?: boolean
+      /** 退出登录后让列表丢掉上一次缓存的条目 */
+      resetHistory?: boolean
+      /** 终端列表：打开时已经拿到的窗口和错误 */
+      terminal?: {
+        windows: TerminalWindowInfo[]
+        error?: string | null
+        attachedIds: string[]
+      }
+    }
+  | { type: 'history-list'; items: HistoryEntry[]; append: boolean; hasMore: boolean }
+  /** 快捷窗口把键盘事件转给列表窗口 */
+  | { type: 'list-key'; key: 'ArrowUp' | 'ArrowDown' | 'Enter' }
+  /** 尾巴对准的 x 坐标（列表窗口内） */
+  | { type: 'tail'; x: number }
 
 /** 智能搜索的一条网页结果 */
 export interface SearchSource {
@@ -126,6 +190,8 @@ export interface AttachmentInfo {
   signedPath?: string
   /** 终端捕获占位卡片：发送时才真正生成 md 并上传 */
   terminal?: boolean
+  /** 对应的 Terminal 窗口 id；发送时按这个窗口抓取内容 */
+  terminalId?: string
 }
 
 export interface RejectedAttachment {
@@ -205,7 +271,7 @@ export type QuickEvent =
   | { type: 'conversation-cleared' }
   /** 出错，界面应把消息撤掉并提示 */
   | { type: 'error'; message: string }
-  /** 历史弹框的展开/收起（主进程可能同时改了窗口尺寸） */
+  /** 历史弹框的展开/收起（列表由独立窗口显示） */
   | { type: 'history-panel'; open: boolean }
   /** 历史列表（第一次打开 append=false，滚动加载 append=true） */
   | { type: 'history-list'; items: HistoryEntry[]; append: boolean; hasMore: boolean }
@@ -217,13 +283,17 @@ export type QuickEvent =
   | { type: 'history-prepended'; messages: HistoryMessage[]; hasOlder: boolean }
   /** 本地快捷键：打开/关闭历史对话（Ctrl/⌘+H） */
   | { type: 'history-shortcut' }
+  /** 终端窗口列表弹框的展开/收起（列表由独立窗口显示） */
+  | { type: 'terminal-panel'; open: boolean }
+  /** 独立列表里点了某个终端窗口的加号/减号 */
+  | { type: 'terminal-toggle'; id: string }
 
 export interface QuickSubmitPayload {
   text: string
   /** 主进程 pickAttachments 返回的本地附件 id；提交时由主进程解析 */
   attachmentIds?: string[]
-  /** 发送时临时抓取 Terminal.app 内容并生成 md 附件 */
-  terminalCapture?: boolean
+  /** 发送时按这些 Terminal 窗口分别抓取内容并生成 md 附件 */
+  terminalTargets?: string[]
   /** 「深度思考」开关 */
   deepThink: boolean
   /** 「智能搜索」开关 */
@@ -308,6 +378,15 @@ export interface DsApi {
 
   hideQuickWindow: () => void
 
+  /** 移除最后一张附件卡片后：先把窗口变透明，等渲染层缩回基础高度 */
+  collapseQuickWindow: () => void
+
+  /** 渲染层已完成基础高度布局，可以恢复窗口显示 */
+  finishQuickCollapse: () => void
+
+  /** 主进程已把窗口变透明，可以安全地移除卡片并重新布局 */
+  onQuickCollapseStart: (callback: () => void) => void
+
   /**
    * 空态下输入折行时请求改高。
    * 主进程会保持底边不动、只把顶边上移，并夹在 100–200 之间。
@@ -341,14 +420,37 @@ export interface DsApi {
   /** 继续生成：点掉 DeepSeek 页面上的「继续生成」按钮 */
   continueQuickGeneration: () => void
 
-  /** 打开 / 收起历史对话弹框 */
-  toggleQuickHistory: (open: boolean) => void
+  /** 打开 / 收起历史对话列表（独立窗口显示，快捷窗口尺寸不变） */
+  toggleQuickHistory: (open: boolean, options?: HistoryPanelOptions) => void
 
-  /** 历史列表滚到底部时，让主进程再去页面里滚一屏 */
-  loadMoreQuickHistory: () => void
+  /** 枚举当前可用的 Terminal 窗口 */
+  listTerminalWindows: () => Promise<TerminalWindowListResult>
 
-  /** 选了某条历史对话 */
-  selectQuickHistory: (id: string) => void
+  /** 打开 / 收起终端窗口列表（独立窗口显示，快捷窗口尺寸不变） */
+  toggleQuickTerminalPanel: (open: boolean, options?: TerminalPanelOptions) => void
+
+  /** 快捷窗口尺寸变化时同步列表尾巴要对准的按钮位置 */
+  updateQuickListAnchor: (anchor: QuickListAnchor) => void
+
+  // ── 独立列表窗口 ──────────────────────────────────────────
+
+  /** 列表内容高度变化，主进程据此把列表窗口贴到按钮上方 */
+  reportQuickListHeight: (panelHeight: number) => void
+
+  /** 列表里选了某条历史对话 */
+  selectQuickListHistory: (id: string) => void
+
+  /** 历史列表滚到底部，让主进程再去页面里滚一屏 */
+  loadMoreQuickListHistory: () => void
+
+  /** 列表里点了某个终端窗口的加号/减号 */
+  toggleQuickListTerminal: (id: string) => void
+
+  /** 快捷窗口把 ↑ ↓ / 回车转给列表窗口 */
+  sendQuickListKey: (key: 'ArrowUp' | 'ArrowDown' | 'Enter') => void
+
+  /** 订阅主进程推给独立列表窗口的事件 */
+  onQuickListEvent: (callback: (event: QuickListEvent) => void) => void
 
   /** 滚到历史消息顶部时，请求更早的一批消息 */
   loadOlderQuickHistory: () => void

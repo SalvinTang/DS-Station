@@ -7,12 +7,16 @@ import type {
   AttachmentPickResult,
   HistoryEntry,
   HistoryMessage,
+  HistoryPanelOptions,
   HotkeyUpdateResult,
   QuickEditSubmitPayload,
+  QuickListAnchor,
+  QuickListEvent,
   QuickMode,
   QuickSubmitPayload,
   SearchInfo,
   SettingsSnapshot,
+  TerminalPanelOptions,
   ThemeSetting,
   ThinkingInfo,
   TrayAction,
@@ -54,11 +58,13 @@ import { StartupFlow } from './startup'
 import {
   buildTerminalMarkdown,
   captureTerminalText,
+  listTerminalWindows,
   terminalCaptureFileName,
   type TerminalCaptureError,
 } from './terminal-capture'
 import { createTray, trayDebugState } from './tray'
 import { GUIDE_STEP, GuideWindow } from './windows/guide-window'
+import { QuickListWindow } from './windows/list-window'
 import { MainWindow } from './windows/main-window'
 import { QuickWindow } from './windows/quick-window'
 import {
@@ -142,6 +148,7 @@ console.log(`[语言] 系统首选=${app.getPreferredSystemLanguages?.()[0] ?? '
 
 let mainWindow: MainWindow | null = null
 let quickWindow: QuickWindow | null = null
+let listWindow: QuickListWindow | null = null
 let guideWindow: GuideWindow | null = null
 let trayMenuWindow: TrayMenuWindow | null = null
 let startupFlow: StartupFlow | null = null
@@ -284,6 +291,23 @@ if (!app.requestSingleInstanceLock()) {
       () => void startNewChatOnPage(),
     )
 
+    /*
+     * 历史 / 终端列表是独立小窗口：快捷窗口不再为列表 resize。
+     * 列表跟随快捷窗口的位置，快捷窗口一收起就跟着隐藏。
+     */
+    listWindow = new QuickListWindow(
+      quickWindow.window,
+      () => quickWindow?.window.getBounds() ?? null,
+    )
+    quickWindow.window.on('hide', () => {
+      listWindow?.hide()
+      historyPanelOpen = false
+      historyRefreshInFlight = false
+      historyListEpoch += 1
+    })
+    quickWindow.window.on('move', () => listWindow?.reposition())
+    quickWindow.window.on('resize', () => listWindow?.reposition())
+
     nativeTheme.on('updated', () => guideWindow?.syncTheme())
 
     /*
@@ -405,6 +429,8 @@ if (!app.requestSingleInstanceLock()) {
     if (process.env.DS_TERMINAL_TEST === '1') {
       void runTerminalCaptureSelfCheck(quickWindow)
     }
+
+
 
     // 端到端对话自检：真的往 DeepSeek 发一条消息，盯页面和快捷窗口的变化
     // ★ 会往账号里发一条测试消息
@@ -595,6 +621,8 @@ function registerIpcHandlers(): void {
   // ── 快捷窗口 ──────────────────────────────────────────────
 
   ipcMain.on('ds:quick-hide', () => quickWindow?.hide())
+  ipcMain.on('ds:quick-collapse', () => quickWindow?.collapseAfterTrayRemoved())
+  ipcMain.on('ds:quick-collapse-ready', () => quickWindow?.finishTrayCollapse())
 
   ipcMain.on('ds:window-drag-start', (_event, screenX: unknown, screenY: unknown) => {
     if (
@@ -627,7 +655,9 @@ function registerIpcHandlers(): void {
   })
 
   ipcMain.on('ds:quick-mode', (_event, mode: QuickMode) => {
-    if (mode === 'empty' || mode === 'content') quickWindow?.setMode(mode)
+    if (mode !== 'empty' && mode !== 'content') return
+    listWindow?.hide()
+    quickWindow?.setMode(mode)
   })
 
   ipcMain.on('ds:quick-search-panel', (_event, open: unknown) => {
@@ -970,13 +1000,39 @@ function registerIpcHandlers(): void {
   ipcMain.on('ds:quick-stop', () => void handleStopGeneration())
   ipcMain.on('ds:quick-continue', () => void handleContinueGeneration())
 
-  ipcMain.on('ds:quick-history-toggle', (_event, open: unknown) => {
-    if (typeof open === 'boolean') void handleHistoryToggle(open)
+  ipcMain.handle('ds:list-terminals', () => listTerminalWindows())
+
+  ipcMain.on('ds:quick-history-toggle', (_event, open: unknown, options: unknown) => {
+    if (typeof open !== 'boolean') return
+    void handleHistoryToggle(open, isHistoryPanelOptions(options) ? options : undefined)
   })
-  ipcMain.on('ds:quick-history-more', () => void handleHistoryMore())
-  ipcMain.on('ds:quick-history-select', (_event, id: unknown) => {
+  ipcMain.on('ds:quick-terminal-panel', (_event, open: unknown, options: unknown) => {
+    if (typeof open !== 'boolean') return
+    handleTerminalPanel(open, isTerminalPanelOptions(options) ? options : undefined)
+  })
+  ipcMain.on('ds:quick-list-anchor', (_event, anchor: unknown) => {
+    if (isQuickListAnchor(anchor)) listWindow?.updateAnchor(anchor)
+  })
+
+  // 独立列表窗口自己的交互
+  ipcMain.on('ds:list-height', (_event, height: unknown) => {
+    if (typeof height === 'number' && Number.isFinite(height)) {
+      listWindow?.setHeight(height)
+    }
+  })
+  ipcMain.on('ds:list-history-select', (_event, id: unknown) => {
     if (typeof id === 'string') void handleHistorySelect(id)
   })
+  ipcMain.on('ds:list-history-more', () => void handleHistoryMore())
+  ipcMain.on('ds:list-terminal-toggle', (_event, id: unknown) => {
+    if (typeof id === 'string') handleTerminalToggleFromList(id)
+  })
+  ipcMain.on('ds:list-key', (_event, key: unknown) => {
+    if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'Enter') {
+      listWindow?.sendEvent({ type: 'list-key', key })
+    }
+  })
+
   ipcMain.on('ds:quick-history-older', () => void handleHistoryOlder())
 }
 
@@ -1119,10 +1175,13 @@ async function handleLogout(): Promise<void> {
 
   // 退出登录：历史列表的内存数据一并清掉
   historyListEpoch += 1
+  historyRefreshInFlight = false
+  historyCacheStale = true
   historyApiItems = null
   historyApiSeen = new Set()
   historyApiSent = 0
   historyApiHasMore = false
+  listWindow?.hide()
   quickWindow?.sendEvent({ type: 'conversation-cleared' })
   quickWindow?.setMode('empty')
 
@@ -1520,18 +1579,21 @@ async function streamAnswer(
  * 发送时真正抓取 Terminal.app 内容，生成临时 md 附件。
  * 失败时返回带 error 的空结果，由调用方决定如何提示。
  */
-async function createTerminalCaptureAttachment(): Promise<AttachmentPickResult> {
+async function createTerminalCaptureAttachment(
+  windowId?: string,
+): Promise<AttachmentPickResult> {
   const lang = currentLanguage()
   if (!mainWindow) {
     return { attachments: [], rejected: [], error: translate(lang, 'quick.terminalFailed') }
   }
 
-  const capture = await captureTerminalText()
+  const capture = await captureTerminalText(20_000, windowId)
   if (!capture.ok || !capture.content) {
     const keys: Record<TerminalCaptureError, MessageKey> = {
       unsupported: 'quick.terminalFailed',
       'not-running': 'quick.terminalNotRunning',
       'no-window': 'quick.terminalNoWindow',
+      'window-closed': 'quick.terminalWindowClosed',
       permission: 'quick.terminalPermission',
       empty: 'quick.terminalEmpty',
       failed: 'quick.terminalFailed',
@@ -1585,21 +1647,25 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
   try {
     const requestedIds = Array.isArray(payload.attachmentIds) ? payload.attachmentIds : []
     const attachmentIds = [...requestedIds]
-    let terminalAttachmentId: string | null = null
+    const terminalAttachmentIds: string[] = []
+    const terminalTargets = Array.isArray(payload.terminalTargets)
+      ? payload.terminalTargets.filter((id): id is string => typeof id === 'string')
+      : []
 
     /*
-     * 终端卡片点击时不抓内容；真正点发送后才抓取、生成 md、上传，
-     * 等网页确认附件可用后再点发送。
+     * 终端卡片点击时不抓内容；真正点发送后才按卡片对应的窗口抓取、
+     * 生成 md、上传，等网页确认附件可用后再点发送。
      */
-    if (payload.terminalCapture) {
-      const terminal = await createTerminalCaptureAttachment()
+    for (const targetId of terminalTargets) {
+      const terminal = await createTerminalCaptureAttachment(targetId)
       const generated = terminal.attachments[0]
       if (!generated) {
+        for (const id of terminalAttachmentIds) removePendingAttachment(id)
         throw new Error(
           terminal.error || translate(currentLanguage(), 'quick.terminalFailed'),
         )
       }
-      terminalAttachmentId = generated.id
+      terminalAttachmentIds.push(generated.id)
       attachmentIds.push(generated.id)
     }
 
@@ -1655,7 +1721,7 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
      * 新对话/历史会话已经切好，现在把发送时才生成的终端附件注入网页。
      * skipChatSwitch=true：上面已经处理过会话切换，别再切一次。
      */
-    if (terminalAttachmentId) startAttachmentPreparation([terminalAttachmentId], true)
+    if (terminalAttachmentIds.length) startAttachmentPreparation(terminalAttachmentIds, true)
     await Promise.all(attachmentIds.map((id) => attachmentPrep.get(id) ?? Promise.resolve()))
 
     if (attachments.length) {
@@ -2030,6 +2096,91 @@ async function handleContinueGeneration(): Promise<void> {
   quick.sendEvent({ type: 'answer-done' })
 }
 
+// ── 独立列表窗口 ────────────────────────────────────────────────
+
+function isQuickListAnchor(value: unknown): value is QuickListAnchor {
+  if (!value || typeof value !== 'object') return false
+  const anchor = value as Partial<QuickListAnchor>
+  return (
+    typeof anchor.centerX === 'number' &&
+    Number.isFinite(anchor.centerX) &&
+    typeof anchor.top === 'number' &&
+    Number.isFinite(anchor.top)
+  )
+}
+
+function isHistoryPanelOptions(value: unknown): value is HistoryPanelOptions {
+  if (!value || typeof value !== 'object') return false
+  const options = value as Partial<HistoryPanelOptions>
+  if (!isQuickListAnchor(options.anchor)) return false
+  return options.selectFirst === undefined || typeof options.selectFirst === 'boolean'
+}
+
+function isTerminalPanelOptions(value: unknown): value is TerminalPanelOptions {
+  if (!value || typeof value !== 'object') return false
+  const options = value as Partial<TerminalPanelOptions>
+  if (!isQuickListAnchor(options.anchor)) return false
+  if (!Array.isArray(options.windows) || !Array.isArray(options.attachedIds)) return false
+  if (
+    !options.windows.every(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        typeof (item as { name?: unknown }).name === 'string',
+    )
+  ) {
+    return false
+  }
+  if (!options.attachedIds.every((id) => typeof id === 'string')) return false
+  return options.error === undefined || options.error === null || typeof options.error === 'string'
+}
+
+/** 打开 / 收起终端窗口列表：独立窗口显示，快捷窗口尺寸不变 */
+function handleTerminalPanel(open: boolean, options?: TerminalPanelOptions): void {
+  const quick = quickWindow
+  if (!quick) return
+
+  if (!open) {
+    if (listWindow?.currentKind === 'terminal') listWindow.hide()
+    quick.sendEvent({ type: 'terminal-panel', open: false })
+    return
+  }
+  if (!options || !listWindow) return
+
+  // 两个列表互斥：从历史切到终端时，只换列表窗口里的内容
+  if (historyPanelOpen) {
+    historyPanelOpen = false
+    historyListEpoch += 1
+    historyApiItems = null
+    historyApiSeen = new Set()
+    historyApiSent = 0
+    historyApiHasMore = false
+    quick.sendEvent({ type: 'history-panel', open: false })
+  }
+
+  const init: QuickListEvent = {
+    type: 'init',
+    kind: 'terminal',
+    terminal: {
+      windows: options.windows,
+      error: options.error ?? null,
+      attachedIds: options.attachedIds,
+    },
+  }
+  listWindow.show('terminal', options.anchor, init)
+  quick.sendEvent({ type: 'terminal-panel', open: true })
+}
+
+/** 列表里点了终端窗口的加/减：交给快捷窗口增删卡片，列表随即收起 */
+function handleTerminalToggleFromList(id: string): void {
+  const quick = quickWindow
+  if (!quick) return
+  listWindow?.hide()
+  quick.sendEvent({ type: 'terminal-toggle', id })
+  quick.sendEvent({ type: 'terminal-panel', open: false })
+}
+
 // ── 历史对话 ────────────────────────────────────────────────────
 
 /** 接口一次取回 100 条，快捷窗口每次先显示 30 条，滚动再追加 */
@@ -2039,6 +2190,10 @@ const HISTORY_MAX_ITEMS = 50
 
 let historyPanelOpen = false
 let historyLoadingMore = false
+/** 刚打开列表、新的历史数据还没回来：此间忽略滚动加载，避免走错 DOM 兜底 */
+let historyRefreshInFlight = false
+/** 退出登录后标记一次，下次打开让列表窗口丢掉旧条目 */
+let historyCacheStale = false
 let historySentIds = new Set<string>()
 let historyOldestKey: string | null = null
 let historyOlderLoading = false
@@ -2060,12 +2215,19 @@ let historySelectEpoch = 0
 /** 快捷窗口当前视图世代：新提问 / 切历史 / 新对话时递增，旧的异步搜索数据直接丢弃 */
 let quickViewEpoch = 0
 
-/** 把接口列表里下一段（30 条）推给快捷窗口 */
-function sendApiHistoryChunk(quick: QuickWindow): void {
+/** 当前历史列表所在的独立窗口；列表没开时返回 null */
+function currentHistoryList(): QuickListWindow | null {
+  return listWindow && listWindow.currentKind === 'history' ? listWindow : null
+}
+
+/** 把接口列表里下一段（30 条）推给独立列表窗口 */
+function sendApiHistoryChunk(): void {
+  const list = currentHistoryList()
+  if (!list) return
   const items = historyApiItems ?? []
   const remaining = Math.max(0, HISTORY_MAX_ITEMS - historyApiSent)
   if (!remaining) {
-    quick.sendEvent({ type: 'history-list', items: [], append: true, hasMore: false })
+    list.sendEvent({ type: 'history-list', items: [], append: true, hasMore: false })
     return
   }
   const next = items.slice(
@@ -2076,7 +2238,7 @@ function sendApiHistoryChunk(quick: QuickWindow): void {
   const append = historyApiSent > 0
   historyApiSent += next.length
 
-  quick.sendEvent({
+  list.sendEvent({
     type: 'history-list',
     items: next,
     append,
@@ -2086,26 +2248,42 @@ function sendApiHistoryChunk(quick: QuickWindow): void {
   })
 }
 
-async function handleHistoryToggle(open: boolean): Promise<void> {
+async function handleHistoryToggle(
+  open: boolean,
+  options?: HistoryPanelOptions,
+): Promise<void> {
   const win = mainWindow
   const quick = quickWindow
   if (!win || !quick) return
 
   if (!open) {
     historyPanelOpen = false
+    historyRefreshInFlight = false
     historyListEpoch += 1
     historyApiItems = null
     historyApiSeen = new Set()
     historyApiSent = 0
     historyApiHasMore = false
-    quick.closeHistoryPanel()
+    if (listWindow?.currentKind === 'history') listWindow.hide()
+    quick.sendEvent({ type: 'history-panel', open: false })
     return
   }
 
   // 生成中不允许切走，否则正在跑的轮询会读到别的会话
   if (activeToken) {
     quick.sendEvent({ type: 'history-panel', open: false })
+    // 如果当时开着的是终端列表，保持原样，让快捷窗口恢复终端列表状态
+    quick.sendEvent({
+      type: 'terminal-panel',
+      open: listWindow?.currentKind === 'terminal',
+    })
     return
+  }
+  if (!options || !listWindow) return
+
+  // 两个列表互斥：从终端切到历史时，只换列表窗口里的内容
+  if (listWindow.currentKind === 'terminal') {
+    quick.sendEvent({ type: 'terminal-panel', open: false })
   }
 
   historyPanelOpen = true
@@ -2116,8 +2294,19 @@ async function handleHistoryToggle(open: boolean): Promise<void> {
   historyApiCursor = null
   historyApiHasMore = false
   historyLoadingMore = false
+  historyRefreshInFlight = true
   const epoch = ++historyListEpoch
-  quick.openHistoryPanel()
+
+  const init: QuickListEvent = {
+    type: 'init',
+    kind: 'history',
+    loading: true,
+    selectFirst: options.selectFirst === true,
+    resetHistory: historyCacheStale,
+  }
+  historyCacheStale = false
+  listWindow.show('history', options.anchor, init)
+  quick.sendEvent({ type: 'history-panel', open: true })
 
   const page = new DeepSeekPage(win.pageView)
 
@@ -2132,17 +2321,23 @@ async function handleHistoryToggle(open: boolean): Promise<void> {
     console.log(
       `[历史] 列表来源=api，${list.items.length} 条，hasMore=${list.hasMore}，cursor=${list.cursor}`,
     )
+    historyRefreshInFlight = false
     historyApiItems = list.items
     historyApiCursor = list.cursor
     historyApiHasMore = list.hasMore
     for (const item of list.items) historyApiSeen.add(item.id)
 
     if (!list.items.length) {
-      quick.sendEvent({ type: 'history-list', items: [], append: false, hasMore: false })
+      currentHistoryList()?.sendEvent({
+        type: 'history-list',
+        items: [],
+        append: false,
+        hasMore: false,
+      })
       return
     }
 
-    sendApiHistoryChunk(quick)
+    sendApiHistoryChunk()
     return
   }
 
@@ -2157,9 +2352,10 @@ async function handleHistoryToggle(open: boolean): Promise<void> {
 
   if (epoch !== historyListEpoch || !historyPanelOpen) return
   console.log(`[历史] 列表来源=dom，${result.items.length} 条`)
+  historyRefreshInFlight = false
   const domItems = result.items.slice(0, HISTORY_MAX_ITEMS)
   for (const item of domItems) historySentIds.add(item.id)
-  quick.sendEvent({
+  currentHistoryList()?.sendEvent({
     type: 'history-list',
     items: domItems,
     append: false,
@@ -2174,24 +2370,36 @@ async function handleHistoryToggle(open: boolean): Promise<void> {
 async function handleHistoryMore(): Promise<void> {
   const win = mainWindow
   const quick = quickWindow
-  if (!win || !quick || !historyPanelOpen || historyLoadingMore) return
+  if (!win || !quick || !historyPanelOpen || historyLoadingMore || historyRefreshInFlight) {
+    return
+  }
 
   historyLoadingMore = true
   const epoch = historyListEpoch
   try {
     if (historyApiItems && historyApiSent >= HISTORY_MAX_ITEMS) {
-      quick.sendEvent({ type: 'history-list', items: [], append: true, hasMore: false })
+      currentHistoryList()?.sendEvent({
+        type: 'history-list',
+        items: [],
+        append: true,
+        hasMore: false,
+      })
       return
     }
     // 接口路径：内存里还有就直接发；没有就带 cursor 再取一页
     if (historyApiItems) {
       if (historyApiSent < historyApiItems.length) {
-        sendApiHistoryChunk(quick)
+        sendApiHistoryChunk()
         return
       }
 
       if (!historyApiHasMore) {
-        quick.sendEvent({ type: 'history-list', items: [], append: true, hasMore: false })
+        currentHistoryList()?.sendEvent({
+          type: 'history-list',
+          items: [],
+          append: true,
+          hasMore: false,
+        })
         return
       }
 
@@ -2200,7 +2408,12 @@ async function handleHistoryMore(): Promise<void> {
       if (epoch !== historyListEpoch || !historyPanelOpen) return
       if (!nextPage) {
         historyApiHasMore = false
-        quick.sendEvent({ type: 'history-list', items: [], append: true, hasMore: false })
+        currentHistoryList()?.sendEvent({
+          type: 'history-list',
+          items: [],
+          append: true,
+          hasMore: false,
+        })
         return
       }
 
@@ -2213,11 +2426,16 @@ async function handleHistoryMore(): Promise<void> {
       historyApiHasMore = nextPage.hasMore && fresh.length > 0
 
       if (!fresh.length) {
-        quick.sendEvent({ type: 'history-list', items: [], append: true, hasMore: false })
+        currentHistoryList()?.sendEvent({
+          type: 'history-list',
+          items: [],
+          append: true,
+          hasMore: false,
+        })
         return
       }
 
-      sendApiHistoryChunk(quick)
+      sendApiHistoryChunk()
       return
     }
 
@@ -2226,7 +2444,12 @@ async function handleHistoryMore(): Promise<void> {
     const scrolled = await page.scrollHistoryToBottom()
     if (epoch !== historyListEpoch || !historyPanelOpen) return
     if (!scrolled) {
-      quick.sendEvent({ type: 'history-list', items: [], append: true, hasMore: false })
+      currentHistoryList()?.sendEvent({
+        type: 'history-list',
+        items: [],
+        append: true,
+        hasMore: false,
+      })
       return
     }
 
@@ -2240,7 +2463,7 @@ async function handleHistoryMore(): Promise<void> {
     for (const item of fresh) historySentIds.add(item.id)
 
     if (epoch !== historyListEpoch || !historyPanelOpen) return
-    quick.sendEvent({
+    currentHistoryList()?.sendEvent({
       type: 'history-list',
       items: fresh,
       append: true,
@@ -2267,7 +2490,8 @@ async function handleHistorySelect(id: string): Promise<void> {
   historyApiSeen = new Set()
   historyApiSent = 0
   historyApiHasMore = false
-  // 空态点历史时窗口是临时撑高的，切到有内容态会重新算尺寸
+  if (listWindow?.currentKind === 'history') listWindow.hide()
+  // 独立列表消失后，快捷窗口从空态展开成有内容态
   quick.setMode('content')
   quick.sendEvent({ type: 'history-panel', open: false })
   quick.sendEvent({ type: 'history-start' })
@@ -2390,6 +2614,7 @@ async function startNewChatOnPage(): Promise<void> {
 
   // 面板立刻开始收起（反向动画）；页面那边并行去开新对话，
   // 动画结束时 setMode 会通知界面清空并切回空态。
+  listWindow?.hide()
   quickWindow?.setMode('empty')
 
   const page = new DeepSeekPage(win.pageView)
@@ -3032,25 +3257,112 @@ async function runTerminalCaptureSelfCheck(quick: QuickWindow | null): Promise<v
   quick.show()
   await delay(1200)
   try {
+    // 打开终端窗口列表
     await quick.window.webContents.executeJavaScript(
       `document.getElementById('appApply').click(); true`,
     )
+    await delay(900)
+    const list = listWindow?.window
+    const panel = list
+      ? await list.webContents.executeJavaScript(`(() => {
+          const panel = document.getElementById('panel')
+          return {
+            kind: panel.dataset.kind,
+            rows: document.querySelectorAll('#terminalList .terminal-item').length,
+            selected: document.querySelectorAll('#terminalList .terminal-item.selected').length,
+            empty: document.getElementById('terminalEmpty').hidden
+              ? ''
+              : document.getElementById('terminalEmpty').textContent,
+            windowHeight: Math.round(window.innerHeight),
+            windowWidth: Math.round(window.innerWidth),
+          }
+        })()`)
+      : null
+    console.log('[终端测试] 列表:', JSON.stringify(panel))
+    if (list) {
+      writeFileSync('/tmp/ds-terminal-list.png', (await list.capturePage()).toPNG())
+    }
+    // 点第一行加一张终端卡片
+    await list?.webContents.executeJavaScript(
+      `document.querySelector('#terminalList .terminal-item')?.click(); true`,
+    )
     await delay(700)
-    const probe = await quick.window.webContents.executeJavaScript(`(() => {
+    const card = await quick.window.webContents.executeJavaScript(`(() => {
       const card = document.querySelector('#attachmentTray .attach-card.is-terminal')
       return {
-        button: document.getElementById('appApply').title,
-        notice: document.getElementById('attachmentNotice').hidden
-          ? ''
-          : document.getElementById('attachmentNotice').textContent,
         cards: document.querySelectorAll('#attachmentTray .attach-card').length,
         name: card?.querySelector('.attach-name')?.textContent || '',
         meta: card?.querySelector('.attach-meta')?.textContent || '',
+        windowHeight: Math.round(window.innerHeight),
       }
     })()`)
-    console.log('[终端测试]', JSON.stringify(probe))
+    console.log(
+      '[终端测试] 卡片:',
+      JSON.stringify({ ...card, listOpen: listWindow?.isOpen ?? false }),
+    )
+    writeFileSync(
+      '/tmp/ds-terminal-card.png',
+      (await quick.window.webContents.capturePage()).toPNG(),
+    )
+
+    // 列表点击后会自动关闭；等窗口缩回基础高度再截一张
+    await delay(400)
+    const afterPanel = await quick.window.webContents.executeJavaScript(`(() => ({
+      inner: [window.innerWidth, window.innerHeight],
+      appClass: document.getElementById('app').className,
+      composerHeight: document.querySelector('.composer').style.height,
+    }))()`)
+    console.log(
+      '[终端测试] 列表自动关闭后:',
+      JSON.stringify({
+        bounds: quick.window.getBounds(),
+        listOpen: listWindow?.isOpen ?? false,
+        ...afterPanel,
+      }),
+    )
     writeFileSync(
       '/tmp/ds-terminal-capture.png',
+      (await quick.window.webContents.capturePage()).toPNG(),
+    )
+
+    // 移除最后一张卡片：测量透明遮罩持续时间，再确认回到基础高度
+    const started = Date.now()
+    await quick.window.webContents.executeJavaScript(
+      `document.querySelector('#attachmentTray .attach-remove').click(); true`,
+    )
+    let sawTransparent = false
+    while (Date.now() - started < 400) {
+      const opacity = quick.window.getOpacity()
+      if (opacity < 1) sawTransparent = true
+      if (sawTransparent && opacity === 1) break
+      await delay(5)
+    }
+    console.log(
+      '[终端测试] 收起透明时长:',
+      JSON.stringify({
+        ms: Date.now() - started,
+        sawTransparent,
+        visible: quick.window.isVisible(),
+        bounds: quick.window.getBounds(),
+      }),
+    )
+    await delay(120)
+    const collapsed = await quick.window.webContents.executeJavaScript(`(() => ({
+      h: Math.round(window.innerHeight),
+      cards: document.querySelectorAll('#attachmentTray .attach-card').length,
+      active: document.activeElement ? document.activeElement.id : '',
+      hasFocus: document.hasFocus(),
+    }))()`)
+    console.log(
+      '[终端测试] 收起后:',
+      JSON.stringify({
+        visible: quick.window.isVisible(),
+        bounds: quick.window.getBounds(),
+        ...collapsed,
+      }),
+    )
+    writeFileSync(
+      '/tmp/ds-terminal-collapsed.png',
       (await quick.window.webContents.capturePage()).toPNG(),
     )
   } catch (error) {
@@ -3282,6 +3594,8 @@ function runScrollSelfCheck(quick: QuickWindow | null): void {
 function runSearchSelfCheck(win: MainWindow | null, quick: QuickWindow | null): void {
   if (!win || !quick) return
   const run = <T>(js: string): Promise<T> => quick.window.webContents.executeJavaScript(js)
+  const runList = <T>(js: string): Promise<T | null> =>
+    listWindow ? listWindow.window.webContents.executeJavaScript(js) : Promise.resolve(null)
 
   setTimeout(() => quick.show(), 800)
   setTimeout(async () => {
@@ -3289,13 +3603,13 @@ function runSearchSelfCheck(win: MainWindow | null, quick: QuickWindow | null): 
 
     let targetId = ''
     for (let i = 0; i < 40; i += 1) {
-      targetId = await run<string>(`(() => {
+      targetId = (await runList<string>(`(() => {
         const item = [...document.querySelectorAll('.history-item')]
           .find((el) => (el.textContent || '').includes('Mac本地音乐播放器推荐'));
         return item ? item.dataset.id || '' : '';
-      })()`)
+      })()`)) ?? ''
       if (targetId) break
-      await run(`(() => { const list = document.getElementById('historyList'); if (list) list.scrollTop = list.scrollHeight; return true })()`)
+      await runList(`(() => { const list = document.getElementById('historyList'); if (list) list.scrollTop = list.scrollHeight; return true })()`)
       await delay(500)
     }
     console.log('[搜索测试] 目标会话:', targetId)
@@ -3303,7 +3617,7 @@ function runSearchSelfCheck(win: MainWindow | null, quick: QuickWindow | null): 
       process.exit(0)
     }
 
-    await run(`(() => {
+    await runList(`(() => {
       const item = [...document.querySelectorAll('.history-item')]
         .find((el) => (el.textContent || '').includes('Mac本地音乐播放器推荐'));
       item?.click();
@@ -3481,6 +3795,8 @@ function runSearchSelfCheck(win: MainWindow | null, quick: QuickWindow | null): 
 /** 自检：快捷窗口内的本地快捷键（⌘H / ⌘N） */
 function runLocalShortcutSelfCheck(quick: QuickWindow | null): void {
   if (!quick) return
+  const runList = (js: string): Promise<unknown> =>
+    listWindow ? listWindow.window.webContents.executeJavaScript(js) : Promise.resolve(null)
 
   setTimeout(() => {
     quick.show()
@@ -3513,30 +3829,27 @@ function runLocalShortcutSelfCheck(quick: QuickWindow | null): void {
     quick.window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'y', modifiers: ['meta'] })
     await delay(600)
 
-    const panel = await quick.window.webContents.executeJavaScript(`(() => {
-      const el = document.getElementById('historyPanel')
-      return {
-        open: el.classList.contains('open'),
-        hidden: el.hidden,
-        items: document.querySelectorAll('.history-item').length,
-        selected: document.querySelectorAll('.history-item.selected').length,
-      }
-    })()`)
+    const panel = await runList(`(() => ({
+      kind: document.getElementById('panel').dataset.kind,
+      items: document.querySelectorAll('.history-item').length,
+      selected: document.querySelectorAll('.history-item.selected').length,
+    }))()`)
     console.log(
       '[快捷键测试] ⌘Y 后:',
       JSON.stringify({
         panel,
+        listKind: listWindow?.currentKind ?? null,
         appHidden: app.isHidden(),
         windowVisible: quick.window.isVisible(),
         content: quick.isContentMode(),
       }),
     )
 
-    if (panel.items > 0) {
+    if ((panel as { items?: number })?.items) {
       quick.window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Down' })
       quick.window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Down' })
       await delay(250)
-      const selectedIndex = await quick.window.webContents.executeJavaScript(
+      const selectedIndex = await runList(
         `[...document.querySelectorAll('.history-item')].findIndex((el) => el.classList.contains('selected'))`,
       )
       console.log('[快捷键测试] ↓ 后 selectedIndex:', selectedIndex)
@@ -3545,13 +3858,14 @@ function runLocalShortcutSelfCheck(quick: QuickWindow | null): void {
       quick.window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
       await delay(1200)
       const afterEnter = await quick.window.webContents.executeJavaScript(`(() => ({
-        panelOpen: document.getElementById('historyPanel').classList.contains('open'),
-        panelHidden: document.getElementById('historyPanel').hidden,
         users: document.querySelectorAll('.msg-user').length,
         answers: document.querySelectorAll('.msg-ai').length,
         mode: document.getElementById('app').dataset.mode,
       }))()`)
-      console.log('[快捷键测试] 回车后:', JSON.stringify(afterEnter))
+      console.log(
+        '[快捷键测试] 回车后:',
+        JSON.stringify({ ...afterEnter, listKind: listWindow?.currentKind ?? null }),
+      )
       process.exit(0)
     }
 
@@ -3758,8 +4072,7 @@ function runDragSelfCheck(quick: QuickWindow | null): void {
 
 /**
  * 自检：连续快速点击「历史」按钮。
- * 期望窗口在点击期间一直保持撑高（230），停止点击后延迟一小会儿才缩回；
- * 不应该每点一次就 100↔230 反复缩放（浅色背景下那会看到阴影闪烁）。
+ * 列表在独立窗口里，快捷窗口应该始终保持 400×100，不再反复缩放。
  */
 function runHistoryToggleSelfCheck(quick: QuickWindow | null): void {
   if (!quick) return
@@ -3773,10 +4086,11 @@ function runHistoryToggleSelfCheck(quick: QuickWindow | null): void {
       void run(`document.getElementById('history').click()`)
         .then(async () => {
           const bounds = quick.window.getBounds()
-          const panel = await run(`(() => {
-            const el = document.getElementById('historyPanel')
-            return { open: el.classList.contains('open'), hidden: el.hidden }
-          })()`)
+          await delay(80)
+          const panel = {
+            kind: listWindow?.currentKind ?? null,
+            listBounds: listWindow?.window.getBounds() ?? null,
+          }
           console.log(
             `[切换测试] 第 ${clicks} 次点击 bounds=${bounds.width}x${bounds.height} panel=${JSON.stringify(panel)}`,
           )
@@ -3785,10 +4099,11 @@ function runHistoryToggleSelfCheck(quick: QuickWindow | null): void {
             setTimeout(click, 120)
             return
           }
-          // 最后一次是「关闭」，等过缓冲期后窗口应该缩回
           await new Promise((resolve) => setTimeout(resolve, 500))
           const settled = quick.window.getBounds()
-          console.log(`[切换测试] 停止点击 500ms 后 bounds=${settled.width}x${settled.height}`)
+          console.log(
+            `[切换测试] 停止点击 500ms 后 bounds=${settled.width}x${settled.height} list=${listWindow?.currentKind ?? null}`,
+          )
           process.exit(0)
         })
         .catch((error) => console.log('[切换测试] 失败:', String(error)))
@@ -3801,6 +4116,8 @@ function runHistorySelfCheck(win: MainWindow | null, quick: QuickWindow | null):
   if (!win || !quick) return
   const run = (js: string): Promise<unknown> =>
     quick ? quick.window.webContents.executeJavaScript(js) : Promise.resolve(null)
+  const runList = (js: string): Promise<unknown> =>
+    listWindow ? listWindow.window.webContents.executeJavaScript(js) : Promise.resolve(null)
 
   const log = async (tag: string, js: string): Promise<unknown> => {
     const result = await run(js).catch((error) => ({ error: String(error) }))
@@ -3814,6 +4131,10 @@ function runHistorySelfCheck(win: MainWindow | null, quick: QuickWindow | null):
       await new Promise((resolve) => setTimeout(resolve, 500))
       const image = await quick.window.webContents.capturePage()
       writeFileSync(`/tmp/ds-history-${name}.png`, image.toPNG())
+      if (listWindow?.isOpen) {
+        const listImage = await listWindow.window.webContents.capturePage()
+        writeFileSync(`/tmp/ds-history-${name}-list.png`, listImage.toPNG())
+      }
     } catch (error) {
       console.log('[历史测试] 截图失败:', String(error))
     }
@@ -3824,19 +4145,15 @@ function runHistorySelfCheck(win: MainWindow | null, quick: QuickWindow | null):
   setTimeout(() => void run(`document.getElementById('history').click()`), 3500)
 
   const listState = `(() => {
-    const panel = document.getElementById('historyPanel')
-    const app = document.getElementById('app')
+    const panel = document.getElementById('panel')
     const r = panel.getBoundingClientRect()
     const item = document.querySelector('.history-item')
     const list = document.getElementById('historyList')
     return {
-      open: panel.classList.contains('open'),
+      kind: panel.dataset.kind,
       items: document.querySelectorAll('.history-item').length,
-      pressed: document.getElementById('history').getAttribute('aria-pressed'),
-      mode: app.dataset.mode,
       window: [innerWidth, innerHeight],
       panel: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
-      appBg: getComputedStyle(app).backgroundColor,
       clipped: item ? getComputedStyle(item).textOverflow : null,
       list: [list.clientHeight, list.scrollHeight, Math.round(list.scrollTop)],
     }
@@ -3857,7 +4174,6 @@ function runHistorySelfCheck(win: MainWindow | null, quick: QuickWindow | null):
       answers: document.querySelectorAll('.msg-ai').length,
       thinking: !!document.querySelector('.thinking'),
       atBottom: m.scrollHeight - m.scrollTop - m.clientHeight <= 4,
-      historyOpen: document.getElementById('historyPanel').classList.contains('open'),
     }
   })()`
 
@@ -3865,22 +4181,24 @@ function runHistorySelfCheck(win: MainWindow | null, quick: QuickWindow | null):
   let waited = 0
   const poll = setInterval(() => {
     waited += 500
-    void run(`document.querySelectorAll('.history-item').length`).then((count) => {
+    void runList(`document.querySelectorAll('.history-item').length`).then((count) => {
       if ((count as number) === 0 && waited < 15000) return
       clearInterval(poll)
 
       void (async () => {
-        await log('列表', listState)
+        const state = await runList(listState).catch((error) => ({ error: String(error) }))
+        console.log('[历史测试] 列表:', JSON.stringify(state))
         await shot('list')
 
         // 懒加载：把弹框滚到底
-        await run(`(() => { const l = document.getElementById('historyList'); l.scrollTop = l.scrollHeight; })()`)
+        await runList(`(() => { const l = document.getElementById('historyList'); l.scrollTop = l.scrollHeight; })()`)
         await new Promise((resolve) => setTimeout(resolve, 2000))
-        await log('加载更多', `({ items: document.querySelectorAll('.history-item').length })`)
+        const more = await runList(`({ items: document.querySelectorAll('.history-item').length })`)
+        console.log('[历史测试] 加载更多:', JSON.stringify(more))
 
         // 选第一条历史对话
         const urlBefore = win.pageView.webContents.getURL()
-        await run(`(() => { const items = [...document.querySelectorAll('.history-item')]; const hit = items.find((el) => (el.textContent || '').includes('回复样式')); (hit || items[0])?.click(); return !!hit; })()`)
+        await runList(`(() => { const items = [...document.querySelectorAll('.history-item')]; const hit = items.find((el) => (el.textContent || '').includes('回复样式')); (hit || items[0])?.click(); return !!hit; })()`)
         await new Promise((resolve) => setTimeout(resolve, 6500))
         await log('对话', conversationState)
         await shot('content')

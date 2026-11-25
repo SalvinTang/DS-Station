@@ -10,9 +10,9 @@ import type {
   AttachmentInfo,
   AttachmentPickResult,
   AttachmentPreview,
-  HistoryEntry,
   HistoryMessage,
   QuickEvent,
+  QuickListAnchor,
   QuickMode,
   QuickSubmitPayload,
   SearchInfo,
@@ -24,6 +24,8 @@ import type {
   ThinkingSearchSegment,
   ThinkingSegment,
   ThinkingTextSegment,
+  TerminalWindowInfo,
+  TerminalWindowListResult,
 } from '../../shared/types'
 import { renderAiContent, setMarkdownLabels } from './markdown'
 import { formatAttachmentSize } from '../../shared/attachments'
@@ -33,8 +35,6 @@ const MIN_WINDOW_HEIGHT = 100
 const MAX_WINDOW_HEIGHT = 200
 /** 输入框最多 2 万字符，超出不再接收 */
 const MAX_INPUT_CHARS = 20_000
-/** 历史切换列表最多展示最新 50 条 */
-const MAX_HISTORY_ITEMS = 50
 /** 一行的高度：line-height 22 + 上下 padding 各 3 */
 const TEXTAREA_MIN = 28
 /** 输入框之外的固定开销：外框描边 2 + 上下 padding 15/7 + 工具栏 36 */
@@ -121,12 +121,14 @@ const OPEN_PAGE_ICON = `
   </svg>`
 
 const FILE_BASE = `<path d="M8.48924 28H19.5108C21.6479 28 22.7165 28 23.5594 27.6509C24.6833 27.1853 25.5762 26.2924 26.0417 25.1685C26.3909 24.3256 26.3909 23.257 26.3909 21.1199V8.79443C26.3909 8.32877 26.3909 8.09593 26.3471 7.87507C26.2887 7.58058 26.173 7.30042 26.0067 7.05048C25.882 6.86303 25.7177 6.69799 25.3893 6.36792L20.0611 1.01354C19.7304 0.681235 19.5651 0.515081 19.3769 0.38885C19.126 0.220541 18.8443 0.103463 18.5481 0.0443412C18.3259 0 18.0915 0 17.6226 0H8.48924C6.35209 0 5.28351 0 4.4406 0.349145C3.31672 0.814671 2.4238 1.70759 1.95828 2.83147C1.60913 3.67438 1.60913 4.74296 1.60913 6.88011V21.1199C1.60913 23.257 1.60913 24.3256 1.95828 25.1685C2.4238 26.2924 3.31672 27.1853 4.4406 27.6509C5.28351 28 6.35209 28 8.48924 28Z" fill="CURRENT_COLOR"></path><path d="M26.3909 7.37445L19.0525 0V3.77445C19.0525 4.89271 19.0525 5.45184 19.2352 5.89289C19.4788 6.48096 19.946 6.94818 20.5341 7.19176C20.9751 7.37445 21.5342 7.37445 22.6525 7.37445H26.3909Z" fill="white" fill-opacity=".7"></path>`
+const TERMINAL_APP_ICON = `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="6" fill="#2C2C2E"></rect><path d="M7.6 9.6l3.8 3.4-3.8 3.4M13.4 17h6.8" stroke="#F9FAFB" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg>`
+
 const FILE_ICONS = {
   pdf: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true">${FILE_BASE.replace('CURRENT_COLOR', '#EE5138')}<path d="M58.7034 18.7826C57.7262 18.7103 56.7852 18.3483 56.0251 17.6969C54.5412 18.0226 53.1297 18.4931 51.7182 19.0722C50.5962 21.0628 49.5466 22.0762 48.6418 22.0762C48.4608 22.0762 48.2437 22.04 48.0989 21.9314C47.7008 21.7505 47.4836 21.3523 47.4836 20.9542C47.4836 20.6285 47.556 19.7237 50.9943 18.2398C51.7906 16.7921 52.4058 15.3082 52.9125 13.7519C52.4782 12.8832 51.5372 10.7479 52.1887 9.66209C52.4058 9.26397 52.8402 9.04682 53.3107 9.08301C53.6726 9.08301 54.0345 9.26397 54.2517 9.55351C54.7222 10.205 54.686 11.5803 54.0707 13.6071C54.6498 14.6929 55.4098 15.6701 56.3147 16.5025C57.0747 16.3577 57.8348 16.2492 58.5948 16.2492C60.2959 16.2854 60.5492 17.0816 60.513 17.5521C60.513 18.7826 59.3187 18.7826 58.7034 18.7826ZM48.5694 21.0266L48.678 20.9904C49.1847 20.8094 49.5828 20.4475 49.8724 19.977C49.3295 20.1942 48.8952 20.5561 48.5694 21.0266ZM53.3831 10.1688H53.2745C53.2383 10.1688 53.1659 10.1688 53.1297 10.205C52.9849 10.8203 53.0935 11.4717 53.3469 12.0508C53.564 11.4355 53.564 10.7841 53.3831 10.1688ZM53.6364 15.4167L53.6002 15.4891L53.564 15.4529C53.2383 16.2854 52.8764 17.1178 52.4782 17.914L52.5506 17.8778V17.9502C53.3469 17.6607 54.2155 17.4073 55.0117 17.2264L54.9755 17.1902H55.0841C54.5412 16.6473 54.0345 16.032 53.6364 15.4167ZM58.5586 17.3349C58.2329 17.3349 57.9433 17.3349 57.6176 17.4073C57.9795 17.5883 58.3415 17.6607 58.7034 17.6969C58.9567 17.7331 59.2101 17.6969 59.4272 17.6245C59.4272 17.5159 59.2825 17.3349 58.5586 17.3349Z" fill="white" transform="translate(-40)"></path></svg>`,
   doc: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true">${FILE_BASE.replace('CURRENT_COLOR', '#418CFF')}<path d="M8.10132 12.6846H19.8948" stroke="white" stroke-width="1.6"></path><path d="M8.10132 16.4688H19.8948" stroke="white" stroke-width="1.6"></path><path d="M8.10132 20.252H16.0199" stroke="white" stroke-width="1.6"></path></svg>`,
   sheet: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true">${FILE_BASE.replace('CURRENT_COLOR', '#3FB67F')}<g fill="white"><rect x="9.3879" y="11.6172" width="4.24569" height="4.24569" rx=".458674"></rect><rect x="9.3879" y="16.5879" width="4.24569" height="4.24569" rx=".458674"></rect><rect x="14.3665" y="11.6172" width="4.24569" height="4.24569" rx=".458674"></rect><rect x="14.3665" y="16.5879" width="4.24569" height="4.24569" rx=".458674"></rect></g></svg>`,
   presentation: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true">${FILE_BASE.replace('CURRENT_COLOR', '#FB8E34')}<g fill="white"><path d="M12.922 21.2661C15.337 21.2661 17.294 19.3088 17.294 16.8943H12.922V12.5225C10.508 12.5225 8.55 14.4798 8.55 16.8943C8.55 19.3088 10.508 21.2661 12.922 21.2661Z"></path><path d="M14.089 10.3672C17.049 10.3672 19.45 12.7674 19.45 15.7283H14.089V10.3672Z"></path></g></svg>`,
-  terminal: `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="2" y="3" width="24" height="22" rx="5" fill="#2C2C2E"></rect><path d="M7.5 10.2l3.7 3.3-3.7 3.3M13.5 17h6.5" stroke="#3FB67F" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg>`,
+  terminal: TERMINAL_APP_ICON,
 }
 const IMAGE_PLACEHOLDER_ICON = `
   <svg viewBox="0 0 1244 1024" fill="none" aria-hidden="true">
@@ -186,7 +188,6 @@ function applyMessages(): void {
   if (deepThinkLabel) deepThinkLabel.textContent = t('quick.deepThinkShort')
   if (appLabel) appLabel.textContent = t('quick.appApply')
   if (historyLabel) historyLabel.textContent = t('quick.history')
-  if (historyEmpty) historyEmpty.textContent = t('quick.noHistory')
   if (searchPanelTitle) searchPanelTitle.textContent = t('quick.searchResults')
   if (cancelEditButton) cancelEditButton.textContent = t('quick.editCancel')
   if (modifyEditButton) {
@@ -259,9 +260,6 @@ const scrollBottomButton = document.getElementById('scrollBottom') as HTMLButton
 
 const historyButton = document.getElementById('history') as HTMLButtonElement
 const historyLabel = document.getElementById('historyLabel')
-const historyPanel = document.getElementById('historyPanel') as HTMLElement
-const historyList = document.getElementById('historyList') as HTMLElement
-const historyEmpty = document.getElementById('historyEmpty') as HTMLElement
 const historyLoader = document.getElementById('historyLoader') as HTMLElement
 
 const tbClose = document.getElementById('tbClose')
@@ -283,6 +281,9 @@ let trayReserveHeight = 0
 /** 正在等窗口长高；多个附件操作共用同一次预留 */
 let trayReservePromise: Promise<boolean> | null = null
 let trayReserveToken = 0
+/** 移除最后一张卡片后，等主进程把窗口变透明再重新布局 */
+let collapseRevealPending = false
+let collapseRevealTimer: number | undefined
 /** 刚点发送、还没收到 answer-start 的附件；发送前置失败时用来恢复托盘 */
 let pendingSubmission: AttachmentInfo[] | null = null
 /** 用户消息组 → 原始文字和附件，修改消息时用来回填 */
@@ -329,20 +330,17 @@ function syncAppWidth(): void {
 }
 
 let mode: QuickMode = 'empty'
-/** 历史弹框是否展开 */
+/** 历史列表是否展开（列表本身在独立窗口里） */
 let historyOpen = false
-/** 通过快捷键打开历史弹框时，等列表回来后默认选中第一条 */
-let historyKeyboardSelect = false
-/** 当前键盘选中的历史条目下标，-1 表示没有选中 */
-let historySelectedIndex = -1
-/** 历史列表还能不能继续加载 */
-let historyHasMore = false
-/** 已经请求过「加载更多」，等主进程回话 */
-let historyLoadPending = false
-/** 收起动画结束后再隐藏弹框的定时器 */
-let historyHideTimer: number | undefined
 /** 正在等主进程把选中的历史对话读回来（这期间不让发送） */
 let historyLoading = false
+
+/** 终端窗口列表状态（列表本身在独立窗口里） */
+let terminalPanelOpen = false
+let terminalPanelLoading = false
+let terminalWindows: TerminalWindowInfo[] = []
+let terminalError: string | null = null
+let terminalRequestToken = 0
 /** 历史对话加载后的落点，等布局稳定（字体/图片/窗口动画）再对齐一次 */
 let historyLandingGroup: HTMLElement | null = null
 /** 窗口展开动画期间还有历史落点要在动画结束后校正 */
@@ -361,8 +359,6 @@ let historyHasOlder = false
 let historyOlderLoading = false
 /** 用户已经主动滚动过，才允许触发按需加载 */
 let historyLazyArmed = false
-/** 已经渲染过的历史条目，用来去重 */
-const historySeen = new Set<string>()
 /** 拖动窗口：按下时的鼠标屏幕坐标 */
 let dragOrigin: { x: number; y: number } | null = null
 /** 正在等回答：这期间发送按钮变成「停止生成」 */
@@ -411,7 +407,7 @@ function autosize(): number | null {
     window.ds?.resizeQuickWindow(windowHeight)
   }
 
-  if (historyOpen) placeHistoryPanel()
+  syncListAnchor()
   placeMessagesFade()
   return windowHeight
 }
@@ -436,16 +432,57 @@ function waitForWindowHeight(target: number): Promise<boolean> {
 }
 
 /**
+ * 附件卡片出现前，等窗口不仅“高度对了”，而且底边位置也稳定。
+ *
+ * 只看 innerHeight 会在窗口高度已经更新、但屏幕上原点还没移到位时提前
+ * 放卡片，表现为面板还没展开就闪出卡片。这里额外要求：
+ * 高度 = target，且 screenY + innerHeight = 展开前的底边。
+ * 连续两帧满足才继续，避开窗口服务器/合成器的一帧延迟。
+ */
+function waitForTrayGeometry(target: number, baselineBottom: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const started = performance.now()
+    let stableFrames = 0
+
+    const tick = (): void => {
+      const height = Math.round(window.innerHeight)
+      const bottom = Math.round(window.screenY + window.innerHeight)
+      const correct =
+        Math.abs(height - target) <= 1 && Math.abs(bottom - baselineBottom) <= 1
+
+      if (correct) {
+        stableFrames += 1
+        if (stableFrames >= 2) {
+          resolve(true)
+          return
+        }
+      } else {
+        stableFrames = 0
+      }
+
+      if (performance.now() - started >= 350) {
+        resolve(false)
+        return
+      }
+      requestAnimationFrame(tick)
+    }
+
+    requestAnimationFrame(tick)
+  })
+}
+
+/**
  * 托盘第一次出现时，先把空态窗口向上撑出托盘空间，等窗口真的变高后
  * 再让调用方把卡片放进来。这样输入框和工具栏不会被新内容挤出屏幕。
  */
 function reserveTraySpaceIfNeeded(): Promise<boolean> {
-  if (mode !== 'empty' || historyOpen || !attachmentTray.hidden) {
+  if (mode !== 'empty' || !attachmentTray.hidden) {
     return Promise.resolve(true)
   }
   if (trayReservePromise) return trayReservePromise
 
   const token = ++trayReserveToken
+  const baselineBottom = Math.round(window.screenY + window.innerHeight)
   trayReserveHeight = EMPTY_TRAY_RESERVE
   const target = autosize()
 
@@ -454,7 +491,7 @@ function reserveTraySpaceIfNeeded(): Promise<boolean> {
     return Promise.resolve(true)
   }
 
-  trayReservePromise = waitForWindowHeight(target)
+  trayReservePromise = waitForTrayGeometry(target, baselineBottom)
     .then(() => token === trayReserveToken)
     .finally(() => {
       if (token === trayReserveToken) trayReservePromise = null
@@ -515,11 +552,9 @@ function syncSendState(): void {
   attachButton.title =
     attachments.length >= 20 ? t('quick.attachLimit') : t('quick.attach')
   attachButton.setAttribute('aria-label', attachButton.title)
-  const hasTerminalDraft = attachments.some((attachment) => attachment.terminal)
   appButton.disabled =
-    attachButton.disabled || hasTerminalDraft || trayReservePromise !== null
-  appButton.title =
-    attachments.length >= 20 ? t('quick.attachLimit') : t('quick.appApply')
+    busy || stopping || historyLoading || terminalPanelLoading || trayReservePromise !== null
+  appButton.title = t('quick.appApply')
   appButton.setAttribute('aria-label', appButton.title)
 }
 
@@ -818,7 +853,7 @@ function showAttachmentSendError(): void {
   }, 2000)
 }
 
-function renderAttachmentTray(): void {
+function renderAttachmentTray(): number | null {
   attachmentTray.replaceChildren()
   for (const attachment of attachments) {
     attachmentTray.appendChild(makeAttachmentCard(attachment, { removable: true }))
@@ -829,8 +864,35 @@ function renderAttachmentTray(): void {
   if (visible) trayReserveHeight = 0
   attachmentTray.hidden = !visible
 
-  autosize()
+  const target = autosize()
   syncSendState()
+  return target
+}
+
+/** 主进程已经把窗口变透明：现在移除卡片、缩回基础高度，完成后恢复显示 */
+function finishCollapseReveal(): void {
+  if (!collapseRevealPending) return
+  collapseRevealPending = false
+  if (collapseRevealTimer !== undefined) {
+    window.clearTimeout(collapseRevealTimer)
+    collapseRevealTimer = undefined
+  }
+
+  const target = renderAttachmentTray()
+  if (target === null) {
+    window.ds?.finishQuickCollapse()
+    return
+  }
+  void waitForWindowHeight(target).finally(() => window.ds?.finishQuickCollapse())
+}
+
+/** 请求主进程先把窗口变透明；收到 quick-collapse-start 后再真正重排 */
+function beginCollapseReveal(): void {
+  collapseRevealPending = true
+  window.ds?.collapseQuickWindow()
+  if (collapseRevealTimer !== undefined) window.clearTimeout(collapseRevealTimer)
+  // 主进程异常时兜底，避免卡片一直留在界面上
+  collapseRevealTimer = window.setTimeout(finishCollapseReveal, 200)
 }
 
 function scheduleAttachmentStatusPoll(): void {
@@ -921,17 +983,11 @@ function removeAttachment(id: string): void {
 
   if (wasLast && mode === 'empty') {
     /*
-     * 先让卡片从界面消失，外框保持当前高度一帧；
-     * 下一帧再收回窗口，收起时输入框和按钮仍然贴底不动。
+     * 原生窗口缩小会出现“先缩高度、再移位置”的分步中间态。
+     * 主进程先把窗口变透明；渲染层在透明期间移除卡片并缩回基础高度，
+     * 完成后主进程立即恢复透明度。没有过渡动画。
      */
-    trayReserveHeight = EMPTY_TRAY_RESERVE
-    renderAttachmentTray()
-    requestAnimationFrame(() => {
-      if (mode !== 'empty' || attachments.length) return
-      if (trayReserveHeight !== EMPTY_TRAY_RESERVE) return
-      trayReserveHeight = 0
-      autosize()
-    })
+    beginCollapseReveal()
     return
   }
 
@@ -940,6 +996,9 @@ function removeAttachment(id: string): void {
 
 function clearAttachments(): void {
   cancelTrayReserve()
+  terminalRequestToken += 1
+  terminalPanelLoading = false
+  resetTerminalPanelUi()
   attachments = []
   pendingSubmission = null
   attachmentStatusUntil = 0
@@ -1002,30 +1061,95 @@ async function pickAttachments(): Promise<void> {
  * 点击终端按钮只在托盘里放一张占位卡片。
  * 真正的 Terminal 内容在用户点发送时才读取、生成 md 并上传。
  */
-async function addTerminalPlaceholder(): Promise<void> {
-  if (editing || editSubmitting || busy || stopping || historyLoading) return
-  if (attachments.some((attachment) => attachment.terminal)) return
-  if (attachments.length >= 20) {
-    showAttachmentNotice(t('quick.attachLimit'))
-    return
-  }
+function terminalAttachmentFor(windowId: string): AttachmentInfo | undefined {
+  return attachments.find(
+    (attachment) => attachment.terminal && attachment.terminalId === windowId,
+  )
+}
 
-  // 终端卡片永远排在附件托盘最前面
+function addTerminalCard(windowInfo: TerminalWindowInfo): boolean {
+  // 设计稿：终端窗口卡片数量不设上限，这里不套用普通附件的 20 个限制
+  if (terminalAttachmentFor(windowInfo.id)) return false
+
   attachments.unshift({
     id: `terminal-draft-${crypto.randomUUID()}`,
-    name: t('quick.terminalCardName'),
+    name: windowInfo.name || t('quick.terminalCardName'),
     size: 0,
     ext: 'md',
     kind: 'text',
     previewable: false,
     status: 'ready',
     terminal: true,
+    terminalId: windowInfo.id,
   })
 
-  // 先把窗口向上撑出托盘空间，确认真的长高后，再把卡片放进来
-  await reserveTraySpaceIfNeeded()
-  if (!attachments.some((attachment) => attachment.terminal)) return
-  renderAttachmentTray()
+  // 托盘第一次出现：先撑高窗口，再放卡片
+  void (async () => {
+    await reserveTraySpaceIfNeeded()
+    if (!terminalAttachmentFor(windowInfo.id)) return
+    renderAttachmentTray()
+  })()
+  return true
+}
+
+/** 应用按钮：一个窗口直接加卡片，多窗口/无窗口/已有卡片时打开列表 */
+async function handleAppApply(): Promise<void> {
+  if (terminalPanelOpen) {
+    closeTerminalPanel()
+    focusInput()
+    return
+  }
+  if (editing || editSubmitting || busy || stopping || historyLoading) return
+
+  /*
+   * 历史列表可能正开着。先只改本地状态，不通知主进程：
+   * - 如果接下来打开终端列表，主进程会把同一个独立窗口直接切成终端内容；
+   * - 如果只有一个终端、直接加卡片，再通知主进程把历史列表收起来。
+   */
+  const hadHistory = historyOpen
+  if (historyOpen) applyHistoryPanel(false)
+
+  terminalPanelLoading = true
+  syncSendState()
+  const token = ++terminalRequestToken
+
+  let result: TerminalWindowListResult | null = null
+  try {
+    result = (await window.ds?.listTerminalWindows()) ?? null
+  } catch {
+    result = null
+  }
+
+  if (token !== terminalRequestToken) return
+  terminalPanelLoading = false
+  syncSendState()
+  if (!result) {
+    terminalWindows = []
+    terminalError = t('quick.terminalFailed')
+    openTerminalPanel()
+    return
+  }
+
+  terminalWindows = result.windows
+  terminalError =
+    result.error && result.error !== 'not-running'
+      ? result.error === 'permission'
+        ? t('quick.terminalPermission')
+        : t('quick.terminalFailed')
+      : null
+
+  if (
+    !terminalError &&
+    terminalWindows.length === 1 &&
+    !terminalAttachmentFor(terminalWindows[0].id)
+  ) {
+    // 没有终端列表可切，历史列表需要显式收起
+    if (hadHistory) window.ds?.toggleQuickHistory(false)
+    addTerminalCard(terminalWindows[0])
+    return
+  }
+
+  openTerminalPanel()
 }
 
 // ── 历史对话弹框 ─────────────────────────────────────────────
@@ -1040,185 +1164,28 @@ function placeMessagesFade(): void {
   messagesFade.style.bottom = `${Math.round(appBottom - composerRect.top)}px`
 }
 
-function placeHistoryPanel(): void {
-  const appRect = app.getBoundingClientRect()
-  const buttonRect = historyButton.getBoundingClientRect()
-  const width = 206
-  const center = buttonRect.left + buttonRect.width / 2
-
-  // 设计稿：气泡贴在「历史」按钮正上方，尾巴指向按钮
-  const left = Math.min(
-    Math.max(center - appRect.left - width / 2, 4),
-    appRect.width - width - 4,
-  )
-  historyPanel.style.left = `${Math.round(left)}px`
-  // 尾巴尖离气泡底边约 12px，正好落在胶囊上沿
-  historyPanel.style.bottom = `${Math.round(appRect.bottom - buttonRect.top + 12)}px`
-
-  const tail = Math.min(Math.max(center - appRect.left - left - 7, 10), width - 22)
-  historyPanel.style.setProperty('--tail-x', `${Math.round(tail)}px`)
-
-  // 有内容态可能被用户缩得很矮：气泡不能顶出窗口
-  const available = buttonRect.top - appRect.top - 20
-  historyPanel.style.maxHeight = `${Math.round(Math.max(120, Math.min(166, available)))}px`
+function listAnchor(button: HTMLElement): QuickListAnchor {
+  const rect = button.getBoundingClientRect()
+  return {
+    centerX: rect.left + rect.width / 2,
+    top: rect.top,
+  }
 }
 
-/**
- * 只改界面，不通知主进程。
- * 主进程推来的 history-panel 也走这里，避免两边来回调用。
- */
-function applyHistoryPanel(open: boolean): void {
-  if (open === historyOpen) {
-    if (open) placeHistoryPanel()
-    return
-  }
+/** 快捷窗口尺寸变化时，让独立列表继续贴住对应按钮 */
+function syncListAnchor(): void {
+  if (historyOpen) window.ds?.updateQuickListAnchor(listAnchor(historyButton))
+  else if (terminalPanelOpen) window.ds?.updateQuickListAnchor(listAnchor(appButton))
+}
 
+function applyHistoryPanel(open: boolean): void {
+  if (open === historyOpen) return
   historyOpen = open
   historyButton.setAttribute('aria-pressed', String(open))
-
-  if (open) {
-    /*
-     * 空态窗口会临时撑高到 230，composer 必须固定 100 高贴在底部。
-     * 关闭时不能立刻去掉这个类：窗口还有 260ms 的收起缓冲期，
-     * 提前去掉 composer 会先撑满整个窗口，看起来就是「变大再变小」。
-     * 类由下面的 window resize 处理：窗口真正缩回 100 后再移除。
-     */
-    if (mode === 'empty') app.classList.add('history-open')
-    if (historyHideTimer !== undefined) {
-      window.clearTimeout(historyHideTimer)
-      historyHideTimer = undefined
-    }
-
-    /*
-     * 连续开合时保留上一次的列表，不先清空再等接口。
-     * 只有第一次打开（列表为空）才用 loading 占住高度。
-     */
-    historyLoadPending = false
-    historyHasMore = false
-    historySeen.clear()
-    historyPanel.classList.remove('empty')
-    historyPanel.classList.toggle('loading', historyList.children.length === 0)
-
-    historyPanel.hidden = false
-    placeHistoryPanel()
-    // 列表可能还是上一次的；快捷键打开时先把第一条选中
-    if (historyList.children.length > 0) applyPendingHistorySelection()
-    requestAnimationFrame(() => {
-      // 这一帧之前用户又关掉了，就不要再打开，否则会闪一下
-      if (!historyOpen) return
-      placeHistoryPanel()
-      historyPanel.classList.add('open')
-    })
-    return
-  }
-
-  historyPanel.classList.remove('open')
-  historyKeyboardSelect = false
-  clearHistorySelection()
-  historyLoadPending = false
-  historyHasMore = false
-  // 保留列表 DOM，下次打开可以立即显示；淡出动画结束后再真正藏起来
-  if (historyHideTimer !== undefined) window.clearTimeout(historyHideTimer)
-  historyHideTimer = window.setTimeout(() => {
-    historyHideTimer = undefined
-    if (!historyOpen) historyPanel.hidden = true
-  }, 160)
 }
 
-function historyItemElements(): HTMLButtonElement[] {
-  return Array.from(historyList.querySelectorAll('.history-item')) as HTMLButtonElement[]
-}
-
-function clearHistorySelection(): void {
-  historySelectedIndex = -1
-  for (const item of historyItemElements()) item.classList.remove('selected')
-}
-
-function setHistorySelection(index: number, scroll = true): void {
-  const items = historyItemElements()
-  if (!items.length) {
-    historySelectedIndex = -1
-    return
-  }
-
-  const next = Math.max(0, Math.min(items.length - 1, index))
-  items.forEach((item, itemIndex) => item.classList.toggle('selected', itemIndex === next))
-  historySelectedIndex = next
-  if (scroll) items[next]?.scrollIntoView({ block: 'nearest' })
-}
-
-/** 列表刷新后恢复键盘选中状态；快捷键打开时默认第一条 */
-function applyPendingHistorySelection(): void {
-  if (historyKeyboardSelect && historyList.children.length > 0) {
-    historyKeyboardSelect = false
-    setHistorySelection(0)
-    return
-  }
-
-  if (historySelectedIndex >= 0) setHistorySelection(historySelectedIndex, false)
-}
-
-function renderHistoryItems(items: HistoryEntry[], append: boolean): void {
-  const remaining = append
-    ? Math.max(0, MAX_HISTORY_ITEMS - historyList.children.length)
-    : MAX_HISTORY_ITEMS
-  items = items.slice(0, remaining)
-  if (!items.length && append) return
-
-  if (!append) {
-    /*
-     * 连续开合时接口很快会返回同一份列表。
-     * 内容和顺序都没变就不要再重建 DOM —— 重建会让列表闪一下。
-     */
-    const current = Array.from(historyList.children) as HTMLElement[]
-    const same =
-      current.length === items.length &&
-      items.every((item, index) => {
-        const button = current[index]
-        return button?.dataset.id === item.id && button.textContent === item.title
-      })
-
-    if (same) {
-      historySeen.clear()
-      for (const item of items) historySeen.add(item.id)
-      historyPanel.classList.remove('loading')
-      historyPanel.classList.toggle('empty', items.length === 0)
-      placeHistoryPanel()
-      applyPendingHistorySelection()
-      return
-    }
-
-    historyList.replaceChildren()
-    historyList.scrollTop = 0
-    historySeen.clear()
-  }
-
-  for (const item of items) {
-    if (historySeen.has(item.id)) continue
-    historySeen.add(item.id)
-
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.className = 'history-item'
-    button.dataset.id = item.id
-    button.textContent = item.title
-    // 条目本身已经被 CSS 截断，悬停时给出完整标题
-    button.title = item.title
-    button.addEventListener('click', () => {
-      applyHistoryPanel(false)
-      window.ds?.selectQuickHistory(item.id)
-    })
-    historyList.appendChild(button)
-  }
-
-  historyPanel.classList.remove('loading')
-  historyPanel.classList.toggle('empty', historyList.children.length === 0)
-  placeHistoryPanel()
-  if (!append) applyPendingHistorySelection()
-}
-
-/** 点「历史」胶囊：先给反馈，再让主进程去页面里读 */
-function requestHistoryToggle(): void {
+/** 点「历史」胶囊：列表由独立窗口显示，快捷窗口尺寸不变 */
+function requestHistoryToggle(selectFirst = false): void {
   if (historyOpen) {
     applyHistoryPanel(false)
     window.ds?.toggleQuickHistory(false)
@@ -1226,8 +1193,59 @@ function requestHistoryToggle(): void {
   }
   if (busy || stopping || historyLoading || editing) return
 
+  // 终端列表开着时直接切内容，不先隐藏再出现
+  if (terminalPanelOpen) terminalPanelOpen = false
+
+  // 先给按钮按下反馈；主进程确认后还会再推一次 history-panel
   applyHistoryPanel(true)
-  window.ds?.toggleQuickHistory(true)
+  window.ds?.toggleQuickHistory(true, {
+    anchor: listAnchor(historyButton),
+    selectFirst,
+  })
+  focusInput()
+}
+
+// ── 终端窗口列表（独立窗口） ─────────────────────────────────
+
+function openTerminalPanel(): void {
+  terminalPanelOpen = true
+  window.ds?.toggleQuickTerminalPanel(true, {
+    anchor: listAnchor(appButton),
+    windows: terminalWindows,
+    error: terminalError,
+    attachedIds: attachments
+      .filter(
+        (attachment): attachment is AttachmentInfo & { terminalId: string } =>
+          attachment.terminal === true && typeof attachment.terminalId === 'string',
+      )
+      .map((attachment) => attachment.terminalId),
+  })
+}
+
+function closeTerminalPanel(): void {
+  if (!terminalPanelOpen) return
+  terminalPanelOpen = false
+  window.ds?.toggleQuickTerminalPanel(false)
+}
+
+function resetTerminalPanelUi(): void {
+  terminalPanelOpen = false
+  terminalWindows = []
+  terminalError = null
+}
+
+/** 列表里点了加号 / 减号：只改本地卡片，列表已经由主进程收起 */
+function toggleTerminalFromList(id: string): void {
+  const windowInfo =
+    terminalWindows.find((item) => item.id === id) ?? {
+      id,
+      name: t('quick.terminalCardName'),
+    }
+  const existing = terminalAttachmentFor(id)
+  terminalPanelOpen = false
+  if (existing) removeAttachment(existing.id)
+  else addTerminalCard(windowInfo)
+  focusInput()
 }
 
 // ── 消息渲染 ──────────────────────────────────────────────────
@@ -2248,7 +2266,7 @@ function closeAttachmentPanel(keepWindow = false): void {
 
 attachmentPanelClose.addEventListener('click', () => closeAttachmentPanel())
 attachButton.addEventListener('click', () => void pickAttachments())
-appButton.addEventListener('click', addTerminalPlaceholder)
+appButton.addEventListener('click', () => void handleAppApply())
 cancelEditButton.addEventListener('click', () => void cancelEdit())
 modifyEditButton.addEventListener('click', submitEdit)
 
@@ -2738,6 +2756,7 @@ function showContinueButton(): void {
 function applyMode(next: QuickMode): void {
   if (mode === next) return
   cancelTrayReserve()
+  resetTerminalPanelUi()
   if (historyOpen) applyHistoryPanel(false)
   mode = next
   app.dataset.mode = next
@@ -3043,13 +3062,18 @@ function submit(): void {
    */
   const enteringContent = mode === 'empty'
 
-  const terminalCapture = selectedAttachments.some((attachment) => attachment.terminal)
+  const terminalTargets = selectedAttachments
+    .filter(
+      (attachment): attachment is AttachmentInfo & { terminalId: string } =>
+        attachment.terminal === true && typeof attachment.terminalId === 'string',
+    )
+    .map((attachment) => attachment.terminalId)
   const payload: QuickSubmitPayload = {
     text,
     attachmentIds: selectedAttachments
       .filter((attachment) => !attachment.terminal)
       .map((attachment) => attachment.id),
-    terminalCapture,
+    terminalTargets,
     deepThink: isPressed(deepThinkButton),
     // 「智能搜索」已从面板移除，固定保持开启
     smartSearch: true,
@@ -3368,22 +3392,23 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
         window.ds?.toggleQuickHistory(false)
         break
       }
-      historyKeyboardSelect = true
-      requestHistoryToggle()
+      requestHistoryToggle(true)
+      break
+    }
+
+    case 'terminal-panel': {
+      if (event.open) terminalPanelOpen = true
+      else resetTerminalPanelUi()
+      break
+    }
+
+    case 'terminal-toggle': {
+      toggleTerminalFromList(event.id)
       break
     }
 
     case 'history-panel': {
       applyHistoryPanel(event.open)
-      break
-    }
-
-    case 'history-list': {
-      if (!historyOpen) break
-      renderHistoryItems(event.items, event.append)
-      historyHasMore =
-        event.hasMore && historyList.children.length < MAX_HISTORY_ITEMS
-      historyLoadPending = false
       break
     }
 
@@ -3529,8 +3554,8 @@ input.addEventListener('input', () => {
 })
 
 input.addEventListener('keydown', (event) => {
-  // 历史弹框展开时，回车留给列表确认，不要发送消息
-  if (historyOpen) {
+  // 列表展开时，回车留给列表确认，不要发送消息
+  if (historyOpen || terminalPanelOpen) {
     if (event.key === 'Enter') event.preventDefault()
     return
   }
@@ -3542,58 +3567,35 @@ input.addEventListener('keydown', (event) => {
   }
 })
 
-// 历史弹框展开时：上下键切换，回车确认
+// 列表展开时：快捷窗口保持焦点，把上下键 / 回车转给独立列表窗口
 document.addEventListener('keydown', (event) => {
-  if (!historyOpen) return
-
-  const items = historyItemElements()
-  if (!items.length) return
-
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+  if (!historyOpen && !terminalPanelOpen) return
+  if (
+    event.key === 'ArrowDown' ||
+    event.key === 'ArrowUp' ||
+    event.key === 'Enter'
+  ) {
     event.preventDefault()
-    if (historySelectedIndex < 0) {
-      setHistorySelection(0)
-    } else {
-      setHistorySelection(historySelectedIndex + (event.key === 'ArrowDown' ? 1 : -1))
-    }
-    return
-  }
-
-  if (event.key === 'Enter') {
-    event.preventDefault()
-    const index = historySelectedIndex >= 0 ? historySelectedIndex : 0
-    items[index]?.click()
+    window.ds?.sendQuickListKey(event.key)
   }
 })
 
 deepThinkButton?.addEventListener('click', () => togglePressed(deepThinkButton))
 historyButton?.addEventListener('click', () => requestHistoryToggle())
 
-// 历史列表滚到接近底部：按需再向页面要一屏（不显示 loading）
-historyList.addEventListener('scroll', () => {
-  if (
-    !historyOpen ||
-    !historyHasMore ||
-    historyLoadPending ||
-    historyList.children.length >= MAX_HISTORY_ITEMS
-  ) {
-    return
-  }
-  const remaining = historyList.scrollHeight - historyList.scrollTop - historyList.clientHeight
-  if (remaining > 80) return
-  historyLoadPending = true
-  window.ds?.loadMoreQuickHistory()
-})
-
-// 点弹框外面（包括输入框、消息区、其它按钮）就收起
+// 点快捷窗口里列表按钮以外的任何地方都收起列表（列表本身是独立窗口，点不到这里）
 app.addEventListener(
   'pointerdown',
   (event) => {
-    if (!historyOpen) return
+    if (!historyOpen && !terminalPanelOpen) return
     const target = event.target as Node | null
-    if (target && (historyPanel.contains(target) || historyButton.contains(target))) return
-    applyHistoryPanel(false)
-    window.ds?.toggleQuickHistory(false)
+    // 点两个列表按钮本身不算「点外面」：下一次列表会直接切换，避免先隐藏再出现
+    if (target && (appButton.contains(target) || historyButton.contains(target))) return
+    if (terminalPanelOpen) closeTerminalPanel()
+    if (historyOpen) {
+      applyHistoryPanel(false)
+      window.ds?.toggleQuickHistory(false)
+    }
   },
   true,
 )
@@ -3714,6 +3716,11 @@ document.addEventListener('keydown', (event) => {
       closeSearchPanel()
       return
     }
+    if (terminalPanelOpen) {
+      closeTerminalPanel()
+      focusInput()
+      return
+    }
     if (historyOpen) {
       applyHistoryPanel(false)
       window.ds?.toggleQuickHistory(false)
@@ -3770,7 +3777,7 @@ app.addEventListener('pointerdown', (event) => {
   // 历史弹框开着时，点哪都只是「关弹框」，不要顺手把窗口拖走
   if (historyOpen) return
   const target = event.target as HTMLElement | null
-  if (target?.closest('button, textarea, input, select, a, .messages, .history-panel, .attachment-tray, .attachment-panel')) return
+  if (target?.closest('button, textarea, input, select, a, .messages, .attachment-tray, .attachment-panel')) return
   // 个别情况下 screenX/Y 会是 NaN，不能拿它当拖动起点
   if (!Number.isFinite(event.screenX) || !Number.isFinite(event.screenY)) return
 
@@ -3841,8 +3848,9 @@ window.ds?.onQuickShown(() => {
   // 顺手重拉一次文案 —— 用户可能刚在设置里换了语言
   void loadMessages()
   app.classList.remove('content-enter')
-  // 设计稿：隐藏后重新唤起，历史弹框默认收起
+  // 设计稿：隐藏后重新唤起，历史/终端弹框默认收起
   applyHistoryPanel(false)
+  resetTerminalPanelUi()
   autosize()
   updateScrollButton()
   focusInputAfterShow()
@@ -3851,18 +3859,16 @@ window.ds?.onQuickShown(() => {
 // 主进程确认窗口已经拿到系统焦点后，再补一次（解决首次唤出焦点还在别的 App）
 window.ds?.onQuickFocused(() => focusInputAfterShow())
 
+// 移除最后一张卡片：主进程已经把窗口变透明，可以安全重排
+window.ds?.onQuickCollapseStart(() => finishCollapseReveal())
+
 // 焦点一回到窗口，光标就落在输入框里（从别的 App 切回来、重新唤出都算）
 window.addEventListener('focus', focusInput)
 
-// 窗口尺寸变化（空态展开历史、用户缩放有内容态）后重新贴一下弹框
+// 窗口尺寸变化（输入折行、附件托盘、用户缩放有内容态）
 window.addEventListener('resize', () => {
   syncAppWidth()
-  if (historyOpen) {
-    placeHistoryPanel()
-  } else if (app.dataset.mode === 'empty' && window.innerHeight <= 220) {
-    // 历史弹框已关闭，且窗口已经从撑高状态缩回：现在才撤掉 composer 的固定高度
-    app.classList.remove('history-open')
-  }
+  syncListAnchor()
   placeMessagesFade()
 })
 
