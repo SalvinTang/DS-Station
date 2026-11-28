@@ -22,7 +22,6 @@ const TERMINAL_MINUS_ICON = `<svg viewBox="0 0 12 12" aria-hidden="true"><circle
 const FALLBACK: Record<string, string> = {
   'quick.noHistory': '无历史对话',
   'quick.terminalPanelTitle': '终端',
-  'quick.terminalLoading': '加载中',
   'quick.terminalNoWindows': '未发现终端窗口',
   'quick.terminalAdd': '添加终端',
   'quick.terminalRemove': '移除终端',
@@ -227,9 +226,13 @@ function setTerminalSelection(index: number, scroll = true): void {
 }
 
 function renderTerminalEmpty(): void {
-  terminalEmpty.textContent = terminalLoading
-    ? t('quick.terminalLoading')
-    : terminalError || t('quick.terminalNoWindows')
+  // 加载阶段只显示终端标题，不显示“加载中”文字
+  if (terminalLoading) {
+    terminalEmpty.textContent = ''
+    terminalEmpty.hidden = true
+    return
+  }
+  terminalEmpty.textContent = terminalError || t('quick.terminalNoWindows')
   terminalEmpty.hidden = terminalWindows.length > 0
 }
 

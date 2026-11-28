@@ -245,20 +245,20 @@ export function terminalCaptureFileName(date = new Date()): string {
 
 export function buildTerminalMarkdown(
   content: string,
-  options: { truncated: boolean; capturedAt?: Date; maxChars?: number },
+  options: { name?: string; capturedAt?: Date },
 ): string {
   const date = options.capturedAt ?? new Date()
   const fence = fenceFor(content)
-  const note = options.truncated
-    ? `已截取最后 ${options.maxChars ?? TERMINAL_CAPTURE_MAX_CHARS} 个字符`
-    : '完整内容'
+  const name =
+    (options.name ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim() ||
+    'Terminal'
 
   return [
     '# Terminal 内容',
     '',
     '- 来源：Terminal.app',
     `- 获取时间：${displayTime(date)}`,
-    `- 内容：${note}`,
+    `名称：${name}`,
     '',
     `${fence}text`,
     content,

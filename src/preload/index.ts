@@ -67,8 +67,8 @@ const api: DsApi = {
   loadMoreQuickListHistory: () => ipcRenderer.send('ds:list-history-more'),
   toggleQuickListTerminal: (id: string) => ipcRenderer.send('ds:list-terminal-toggle', id),
   updateQuickTerminalList: (options) => ipcRenderer.send('ds:list-terminal-update', options),
-  createTerminalSnapshot: (terminalId: string) =>
-    ipcRenderer.invoke('ds:create-terminal-snapshot', terminalId),
+  createTerminalSnapshot: (terminalId: string, displayName: string) =>
+    ipcRenderer.invoke('ds:create-terminal-snapshot', terminalId, displayName),
   removeTerminalSnapshot: (terminalId: string) =>
     ipcRenderer.send('ds:remove-terminal-snapshot', terminalId),
   sendQuickListKey: (key: 'ArrowUp' | 'ArrowDown' | 'Enter') =>

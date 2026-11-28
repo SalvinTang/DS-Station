@@ -210,6 +210,8 @@ export interface AttachmentInfo {
 export interface QuickTerminalTarget {
   windowId: string
   cardId: string
+  /** 发送那一刻卡片上的终端窗口名称 */
+  name: string
 }
 
 export interface RejectedAttachment {
@@ -479,7 +481,7 @@ export interface DsApi {
   }) => void
 
   /** 添加终端卡片时立即创建一个本地空 md 快照，并异步抓取内容覆盖 */
-  createTerminalSnapshot: (terminalId: string) => Promise<void>
+  createTerminalSnapshot: (terminalId: string, displayName: string) => Promise<void>
 
   /** 删除终端卡片对应的本地 md 快照 */
   removeTerminalSnapshot: (terminalId: string) => void

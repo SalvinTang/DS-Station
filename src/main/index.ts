@@ -37,6 +37,7 @@ import {
   getTerminalSnapshotPath,
   writeTerminalSnapshot,
   removeTerminalSnapshot,
+  renameTerminalSnapshot,
   markAttachmentsSent,
   removePendingAttachment,
   setAttachmentPrepareError,
@@ -1047,15 +1048,18 @@ function registerIpcHandlers(): void {
       attachedIds: options.attachedIds,
     })
   })
-  ipcMain.handle('ds:create-terminal-snapshot', async (_event, terminalId: unknown) => {
-    if (typeof terminalId !== 'string') return
-    try {
-      const path = await createTerminalSnapshot(terminalId)
-      startTerminalSnapshotCapture(terminalId, path)
-    } catch (error) {
-      console.log(`[终端快照] 创建失败: ${String(error).slice(0, 200)}`)
-    }
-  })
+  ipcMain.handle(
+    'ds:create-terminal-snapshot',
+    async (_event, terminalId: unknown, displayName: unknown) => {
+      if (typeof terminalId !== 'string' || typeof displayName !== 'string') return
+      try {
+        const path = await createTerminalSnapshot(terminalId, displayName)
+        startTerminalSnapshotCapture(terminalId, path, displayName)
+      } catch (error) {
+        console.log(`[终端快照] 创建失败: ${String(error).slice(0, 200)}`)
+      }
+    },
+  )
   ipcMain.on('ds:remove-terminal-snapshot', (_event, terminalId: unknown) => {
     if (typeof terminalId === 'string') void removeTerminalSnapshot(terminalId)
   })
@@ -1610,22 +1614,30 @@ async function streamAnswer(
 /** 终端卡片添加时，后台把内容写进已创建的空 md 快照 */
 const terminalSnapshotCaptures = new Map<string, Promise<void>>()
 
-async function captureTerminalSnapshotContent(terminalId: string, path: string): Promise<void> {
+async function captureTerminalSnapshotContent(
+  terminalId: string,
+  path: string,
+  displayName: string,
+): Promise<void> {
   const capture = await captureTerminalText(terminalId)
   if (!capture.ok || !capture.content) return
   const markdown = buildTerminalMarkdown(capture.content, {
-    truncated: capture.truncated === true,
+    name: displayName,
     capturedAt: new Date(),
   })
   await writeTerminalSnapshot(terminalId, path, markdown)
 }
 
-function startTerminalSnapshotCapture(terminalId: string, path: string): void {
+function startTerminalSnapshotCapture(
+  terminalId: string,
+  path: string,
+  displayName: string,
+): void {
   const previous = terminalSnapshotCaptures.get(terminalId) ?? Promise.resolve()
   let run: Promise<void>
   run = previous
     .catch(() => undefined)
-    .then(() => captureTerminalSnapshotContent(terminalId, path))
+    .then(() => captureTerminalSnapshotContent(terminalId, path, displayName))
     .catch((error) => {
       console.log(`[终端快照] 预获取失败: ${String(error).slice(0, 200)}`)
     })
@@ -1637,10 +1649,13 @@ function startTerminalSnapshotCapture(terminalId: string, path: string): void {
   terminalSnapshotCaptures.set(terminalId, run)
 }
 
-async function ensureTerminalSnapshotPath(terminalId: string): Promise<string> {
+async function ensureTerminalSnapshotPath(
+  terminalId: string,
+  displayName: string,
+): Promise<string> {
   const existing = getTerminalSnapshotPath(terminalId)
   if (existing) return existing
-  return createTerminalSnapshot(terminalId)
+  return createTerminalSnapshot(terminalId, displayName)
 }
 
 /**
@@ -1651,18 +1666,24 @@ async function ensureTerminalSnapshotPath(terminalId: string): Promise<string> {
  * - 最后把快照注册成可上传附件。
  */
 async function createTerminalCaptureAttachment(
-  windowId?: string,
+  windowId: string | undefined,
+  displayName: string,
 ): Promise<AttachmentPickResult> {
   const lang = currentLanguage()
   if (!mainWindow || !windowId) {
     return { attachments: [], rejected: [], error: translate(lang, 'quick.terminalFailed') }
   }
+  const targetName =
+    (displayName || '')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Terminal'
 
-  let path = await ensureTerminalSnapshotPath(windowId)
+  let path = await ensureTerminalSnapshotPath(windowId, targetName)
   const pending = terminalSnapshotCaptures.get(windowId)
   if (pending) await pending.catch(() => undefined)
-  // 等待期间卡片可能被移除/重新添加，用最新的快照路径
-  path = getTerminalSnapshotPath(windowId) ?? path
+  // 预抓取完成后，再按发送时的名称统一文件名
+  path = await renameTerminalSnapshot(windowId, targetName)
 
   const page = new DeepSeekPage(mainWindow.pageView)
   const accept = await page.readFileAccept()
@@ -1674,7 +1695,7 @@ async function createTerminalCaptureAttachment(
     const capture = await captureTerminalText(windowId)
     if (capture.ok && capture.content) {
       const markdown = buildTerminalMarkdown(capture.content, {
-        truncated: capture.truncated === true,
+        name: targetName,
         capturedAt: new Date(),
       })
       const targetPath = getTerminalSnapshotPath(windowId) ?? path
@@ -1689,7 +1710,12 @@ async function createTerminalCaptureAttachment(
     filter: translate(lang, 'quick.attachFilter'),
     button: translate(lang, 'quick.attachOpen'),
   }
-  const result = await createAttachmentFromTerminalSnapshot(windowId, accept, labels)
+  const result = await createAttachmentFromTerminalSnapshot(
+    windowId,
+    targetName,
+    accept,
+    labels,
+  )
   if (!result.attachments.length && result.rejected.some((item) => item.reason === 'format')) {
     return { ...result, error: translate(lang, 'quick.terminalFormatUnsupported') }
   }
@@ -1716,7 +1742,8 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
             !!target &&
             typeof target === 'object' &&
             typeof target.windowId === 'string' &&
-            typeof target.cardId === 'string',
+            typeof target.cardId === 'string' &&
+            typeof target.name === 'string',
         )
       : []
     if (terminalTargets.length > TERMINAL_GENERATED_MAX_FILES) {
@@ -1732,7 +1759,7 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
      * 生成 md、上传，等网页确认附件可用后再点发送。
      */
     for (const target of terminalTargets) {
-      const terminal = await createTerminalCaptureAttachment(target.windowId)
+      const terminal = await createTerminalCaptureAttachment(target.windowId, target.name)
       const generated = terminal.attachments[0]
       if (!generated) {
         for (const id of terminalAttachmentIds) removePendingAttachment(id)

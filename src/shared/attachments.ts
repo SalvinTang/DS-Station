@@ -76,9 +76,17 @@ export function acceptExtensions(accept: string): string[] {
 export function isTerminalAttachmentName(name: string): boolean {
   const lower = name.toLowerCase()
   if (!lower.endsWith('.md')) return false
-  return (
-    name.startsWith(TERMINAL_ATTACHMENT_MARKER) ||
-    // 兼容加标记前生成的旧终端 md
-    /^terminal-\d{8}-\d{6}-[0-9a-f]+\.md$/i.test(name)
+  return name.startsWith(TERMINAL_ATTACHMENT_MARKER)
+}
+
+/**
+ * 从终端 md 文件名中取回上传时的显示名称。
+ * 格式：DSS_APP_TERMINAL__<名称>__YYYYMMDD-HHmmss-xxxx.md
+ */
+export function terminalDisplayNameFromFileName(name: string): string | null {
+  if (!isTerminalAttachmentName(name)) return null
+  const match = name.match(
+    /^DSS_APP_TERMINAL__(.+)__\d{8}-\d{6}-[0-9a-f]{4}\.md$/i,
   )
+  return match?.[1]?.trim() || null
 }

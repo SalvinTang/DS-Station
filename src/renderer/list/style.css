@@ -71,7 +71,6 @@ body {
   border: 1px solid var(--history-border);
   border-radius: 10px;
   background: var(--history-bg);
-  box-shadow: var(--shadow-popover);
 }
 
 /* 固定高度：两个列表一致，内容多少都不会让窗口在出现后改尺寸 */

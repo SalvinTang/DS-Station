@@ -17,6 +17,7 @@ import {
   acceptExtensions,
   classifyAttachment,
   extensionOf,
+  terminalDisplayNameFromFileName,
 } from '../shared/attachments'
 import {
   TERMINAL_ATTACHMENT_MARKER,
@@ -381,28 +382,82 @@ async function pruneGeneratedTextFiles(maxKeep: number): Promise<void> {
   }
 }
 
-function snapshotFileName(date = new Date()): string {
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  return (
-    `${TERMINAL_ATTACHMENT_MARKER}terminal-` +
-    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
-    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}-` +
-    `${randomBytes(3).toString('hex')}.md`
+/** 文件名里最多保留 24 个字符的终端名称 */
+const TERMINAL_FILE_NAME_CHARS = 24
+
+function safeTerminalDisplayName(name: string): string {
+  const cleaned = Array.from(
+    name
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[. ]+$/g, ''),
   )
+  return (
+    cleaned
+      .slice(0, TERMINAL_FILE_NAME_CHARS)
+      .join('')
+      .replace(/[. ]+$/g, '') || 'Terminal'
+  )
+}
+
+function terminalFileName(displayName: string, date = new Date()): string {
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  const safeName = safeTerminalDisplayName(displayName)
+  const stamp =
+    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
+    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+  return `${TERMINAL_ATTACHMENT_MARKER}${safeName}__${stamp}-${randomBytes(2).toString('hex')}.md`
 }
 
 /**
  * 添加终端卡片时先创建一个空 md 文件。
  * 之后抓到内容会覆盖它；抓取失败时这个空文件仍然可以随消息发送。
  */
-export async function createTerminalSnapshot(terminalId: string): Promise<string> {
+export async function createTerminalSnapshot(
+  terminalId: string,
+  displayName: string,
+): Promise<string> {
   await ensureGeneratedTextDir()
   await pruneGeneratedTextFiles(TERMINAL_GENERATED_MAX_FILES - 1)
 
-  const path = join(GENERATED_TEXT_DIR, snapshotFileName())
+  const path = join(GENERATED_TEXT_DIR, terminalFileName(displayName))
   await fs.writeFile(path, '', { encoding: 'utf8', mode: 0o600 })
   terminalSnapshotPaths.set(terminalId, path)
   return path
+}
+
+/**
+ * 发送时名称可能已经变化：把已有快照改成最终名称对应的文件名。
+ * 如果名称没变则保持原文件，避免重试时反复改名。
+ */
+export async function renameTerminalSnapshot(
+  terminalId: string,
+  displayName: string,
+): Promise<string> {
+  const current = terminalSnapshotPaths.get(terminalId)
+  if (!current) return createTerminalSnapshot(terminalId, displayName)
+
+  const safeName = safeTerminalDisplayName(displayName)
+  const parsed = terminalDisplayNameFromFileName(basename(current))
+  if (parsed === safeName) return current
+
+  const next = join(GENERATED_TEXT_DIR, terminalFileName(displayName))
+  try {
+    await fs.rename(current, next)
+  } catch {
+    const replacement = await createTerminalSnapshot(terminalId, displayName)
+    return replacement
+  }
+
+  terminalSnapshotPaths.set(terminalId, next)
+  const existing = pendingAttachmentByPath(current)
+  if (existing) {
+    existing.path = next
+    existing.name = basename(next)
+  }
+  return next
 }
 
 export function getTerminalSnapshotPath(terminalId: string): string | null {
@@ -439,17 +494,18 @@ function pendingAttachmentByPath(path: string): PendingAttachment | undefined {
 /** 把当前快照文件注册成可上传的终端附件；重试时复用同一个 pending 记录 */
 export async function createAttachmentFromTerminalSnapshot(
   terminalId: string,
+  displayName: string,
   accept: string,
   labels: { title: string; filter: string; button: string },
 ): Promise<AttachmentPickResult> {
   let path = terminalSnapshotPaths.get(terminalId)
-  if (!path) path = await createTerminalSnapshot(terminalId)
+  if (!path) path = await createTerminalSnapshot(terminalId, displayName)
 
   try {
     await fs.stat(path)
   } catch {
     // 可能被 50 个上限清理掉了：重新建一个空文件
-    path = await createTerminalSnapshot(terminalId)
+    path = await createTerminalSnapshot(terminalId, displayName)
     terminalSnapshotPaths.set(terminalId, path)
   }
 

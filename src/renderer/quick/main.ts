@@ -31,6 +31,7 @@ import { renderAiContent, setMarkdownLabels } from './markdown'
 import {
   formatAttachmentSize,
   isTerminalAttachmentName,
+  terminalDisplayNameFromFileName,
 } from '../../shared/attachments'
 import { clearMarkdownCache, renderApiMarkdown } from './markdown-render'
 
@@ -40,13 +41,13 @@ const MAX_WINDOW_HEIGHT = 200
 const MAX_INPUT_CHARS = 20_000
 /** 一行的高度：line-height 22 + 上下 padding 各 3 */
 const TEXTAREA_MIN = 28
-/** 输入框之外的固定开销：外框描边 2 + 上下 padding 15/7 + 工具栏 36 */
-const COMPOSER_CHROME = 60
+/** 输入框之外的固定开销：外框描边 2 + 上下 padding 11/7 + 工具栏 36 */
+const COMPOSER_CHROME = 56
 /** 空态里输入框和工具栏之间的固定间距（对应 CSS 的 toolbar margin-top: 12px） */
 const EMPTY_TOOLBAR_GAP = 12
 /** 空态附件托盘的高度（卡片 56 + 上下 padding），用于先扩窗口再显示卡片 */
 const EMPTY_TRAY_RESERVE = 70
-/** 窗口最高 200，输入框最多占 138，再多就出滚动条 */
+/** 窗口最高 200，输入框最多占 144，再多就出滚动条 */
 const TEXTAREA_MAX = MAX_WINDOW_HEIGHT - COMPOSER_CHROME
 
 /** 设计稿（ui尺寸.html）：鼠标移出窗口 1 秒后顶栏自动消失 */
@@ -406,13 +407,17 @@ function autosize(): number | null {
 
   let windowHeight: number | null = null
   if (mode === 'empty') {
-    // 空态：附件托盘/提示条让窗口在基础高度上再向上顶出，夹在 100–200 之间。
-    // 主进程负责保持底边不动、只把顶边上移
+    // 空态：附件托盘/提示条让窗口在真实内容高度上再向上顶出。
+    // 有额外内容时不要带上 100px 最小高度的 4px 余量，否则卡片上边距会比左边多 4px。
+    const contentHeight = COMPOSER_CHROME + EMPTY_TOOLBAR_GAP + height
     const baseHeight = Math.min(
       MAX_WINDOW_HEIGHT,
-      Math.max(MIN_WINDOW_HEIGHT, COMPOSER_CHROME + EMPTY_TOOLBAR_GAP + height),
+      Math.max(MIN_WINDOW_HEIGHT, contentHeight),
     )
-    windowHeight = Math.min(MAX_WINDOW_HEIGHT, baseHeight + extraHeight)
+    windowHeight = Math.min(
+      MAX_WINDOW_HEIGHT,
+      extraHeight > 0 ? contentHeight + extraHeight : baseHeight,
+    )
     window.ds?.resizeQuickWindow(windowHeight)
   }
 
@@ -1114,7 +1119,10 @@ function addTerminalCard(windowInfo: TerminalWindowInfo): boolean {
   })
 
   // 先让主进程建好本地空 md；内容抓到后会覆盖这个文件
-  void window.ds?.createTerminalSnapshot(windowInfo.id)
+  void window.ds?.createTerminalSnapshot(
+    windowInfo.id,
+    windowInfo.name || t('quick.terminalCardName'),
+  )
 
   // 托盘第一次出现：先撑高窗口，再放卡片
   void (async () => {
@@ -1680,6 +1688,37 @@ function removeSearchUi(group: HTMLElement): void {
   }
 }
 
+/**
+ * 在回答组里增删顶部搜索胶囊时，保持回答正文在屏幕上的位置不变。
+ * 否则回答结束补拉搜索结果时，顶部胶囊突然出现，会把整段回答往下推。
+ */
+function withStableAnswerPosition(group: HTMLElement, mutate: () => void): void {
+  if (!group.isConnected) {
+    mutate()
+    return
+  }
+  const anchor = (group.querySelector('.msg-ai') ?? group) as HTMLElement
+  const before = anchor.getBoundingClientRect().top
+  mutate()
+  const after = anchor.getBoundingClientRect().top
+  const delta = after - before
+  if (Math.abs(delta) > 0.5) messages.scrollTop += delta
+}
+
+function renderSearchTopContent(
+  top: HTMLButtonElement,
+  info: SearchInfo,
+  sources: SearchSource[],
+): void {
+  const icon = document.createElement('span')
+  icon.className = 'search-icon'
+  icon.innerHTML = SEARCH_ICON
+  const label = document.createElement('span')
+  label.className = 'search-top-label'
+  label.textContent = t('quick.searchCount', { n: info.count })
+  top.replaceChildren(icon, label, searchSiteLogos(sources))
+}
+
 /** 给一条 AI 回答挂上顶部搜索入口和底部搜索胶囊 */
 /** 摘要只有数量和图标，先合成一份临时 SearchInfo，详情回来后原地更新 */
 function searchInfoFromSummary(summary: SearchSummary): SearchInfo {
@@ -1730,23 +1769,17 @@ function aggregateFromThinking(thinking: ThinkingInfo): ThinkingSearch | null {
     }
     if (sources.length) {
       return {
-        count: sources.length,
-        icons: sources.slice(0, 4).map((source) => source.siteIcon).filter(Boolean),
+        count: thinking.aggregateSearch?.count || sources.length,
+        icons: thinking.aggregateSearch?.icons ?? [],
         info: { count: sources.length, sources },
       }
     }
   }
 
-  const count = searches.reduce((sum, search) => sum + search.count, 0)
-  const icons: string[] = []
-  for (const search of searches) {
-    for (const icon of search.icons) {
-      if (icons.length >= 4) break
-      icons.push(icon)
-    }
-    if (icons.length >= 4) break
+  return thinking.aggregateSearch ?? {
+    count: searches.reduce((sum, search) => sum + search.count, 0),
+    icons: searches.flatMap((search) => search.icons ?? []).slice(0, 4),
   }
-  return { count, icons }
 }
 
 function getThinkingSegmentInfo(group: HTMLElement, searchIndex: number): SearchInfo | null {
@@ -2011,6 +2044,7 @@ function markThinkingDone(group: HTMLElement): void {
   if (title) title.textContent = thinkingTitle(thinking)
 }
 
+
 function addSearchBottom(group: HTMLElement, info: SearchInfo): void {
   const actions = group.querySelector('.msg-actions:not(.right)') as HTMLElement | null
   if (!actions) return
@@ -2036,30 +2070,34 @@ function addSearchBottom(group: HTMLElement, info: SearchInfo): void {
 
 /** 给一条 AI 回答挂上顶部搜索入口；showBottom=false 时底部胶囊等回答结束再补 */
 function attachSearchUi(group: HTMLElement, info: SearchInfo, showBottom = true): void {
-  removeSearchUi(group)
-
   const sources = info.sources.slice().sort((a, b) => a.citeIndex - b.citeIndex)
-  if (!sources.length) return
+  if (!sources.length) {
+    withStableAnswerPosition(group, () => removeSearchUi(group))
+    return
+  }
   const normalized: SearchInfo = { count: info.count || sources.length, sources }
   groupSearchInfo.set(group, normalized)
 
-  const top = document.createElement('button')
-  top.type = 'button'
-  top.className = 'search-top'
-  const icon = document.createElement('span')
-  icon.className = 'search-icon'
-  icon.innerHTML = SEARCH_ICON
-  const label = document.createElement('span')
-  label.textContent = t('quick.searchCount', { n: normalized.count })
-  top.append(icon, label, searchSiteLogos(sources))
-  top.addEventListener('click', () => {
-    const current = groupSearchInfo.get(group)
-    if (current) toggleSearchPanel(group, current)
-  })
+  let top = group.querySelector('.search-top') as HTMLButtonElement | null
+  if (!top) {
+    top = document.createElement('button')
+    top.type = 'button'
+    top.className = 'search-top'
+    top.addEventListener('click', () => {
+      const current = groupSearchInfo.get(group)
+      if (current) toggleSearchPanel(group, current)
+    })
+    const ai = group.querySelector('.msg-ai')
+    withStableAnswerPosition(group, () => {
+      if (ai?.parentElement === group) group.insertBefore(top!, ai)
+      else group.prepend(top!)
+    })
+  }
 
-  const ai = group.querySelector('.msg-ai')
-  if (ai) group.insertBefore(top, ai)
-  else group.prepend(top)
+  // 已经存在就原地更新内容，不删除重建，高度保持不变
+  withStableAnswerPosition(group, () => {
+    renderSearchTopContent(top!, normalized, sources)
+  })
 
   if (showBottom) addSearchBottom(group, normalized)
   updateScrollButton()
@@ -2731,7 +2769,12 @@ function markTerminalHistoryAttachments(messages: HistoryMessage[]): HistoryMess
       if (attachment.terminalStyle || attachment.terminal) return attachment
       if (!isTerminalAttachmentName(attachment.name)) return attachment
       attachmentsChanged = true
-      return { ...attachment, terminalStyle: true }
+      const displayName = terminalDisplayNameFromFileName(attachment.name)
+      return {
+        ...attachment,
+        terminalStyle: true,
+        name: displayName || attachment.name,
+      }
     })
     if (!attachmentsChanged) return message
     changed = true
@@ -3276,7 +3319,11 @@ function submit(): void {
       (attachment): attachment is AttachmentInfo & { terminalId: string } =>
         attachment.terminal === true && typeof attachment.terminalId === 'string',
     )
-    .map((attachment) => ({ windowId: attachment.terminalId, cardId: attachment.id }))
+    .map((attachment) => ({
+      windowId: attachment.terminalId,
+      cardId: attachment.id,
+      name: attachment.name,
+    }))
   const payload: QuickSubmitPayload = {
     text,
     attachmentIds: selectedAttachments
