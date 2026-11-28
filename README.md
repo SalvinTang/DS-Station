@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="build/icon.png" width="112" alt="DS Station 图标">
+  <img src="build/icon.png" width="112" alt="DS Station icon">
 </p>
 
 <h1 align="center">DS Station 🐬</h1>
-
+English | [简体中文](README_ZH.md) 
 <p align="center">
-  不用开浏览器，不用切网页<br>
-  按一下 <kbd>⌥</kbd><kbd>Space</kbd>，就能快速向DeepSeek提问。
+  No browser, no tab switching<br>
+  Just press <kbd>⌥</kbd><kbd>Space</kbd> to quickly ask DeepSeek anything.
 </p>
 
 
@@ -16,104 +16,111 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/DSS_Introduction01.gif" alt="DS Station 快捷窗口演示" width="480">
+  <img src="docs/images/DSS_Introduction01.gif" alt="DS Station Quick Window demo" width="480">
 </p>
 
 ---
 
-## ⚡ 快捷窗口：把「随手一问」的成本降到最低
+## ⚡ Quick Window: Making "Ask on a Whim" Effortless
 
-### 一个键，它就出现 ⌥Space
+### One Keystroke and It Appears ⌥Space
 
-不管你在写代码、看文档还是刷网页，按 <kbd>⌥</kbd><kbd>Space</kbd>，面板就浮到眼前。
-不抢桌面、不切 App、不需要先找到浏览器标签页。
-
-
-### 功能完整 ✨
-
-功能和网页端几乎一致
-
-- 回答**逐字流出**
-- 可以随时**停止**；也能**继续生成**
-- 可正常使用「深度思考」和「智能搜索」功能
-- 创建「新对话」，很方便的另外开一个新对话
-
-### 历史记录切换 📍
-
-  <img src="docs/images/DSS_Historical_records.gif" alt="DS Station 历史对话功能" width="480">
+Whether you're writing code, reading docs, or browsing the web, press <kbd>⌥</kbd><kbd>Space</kbd> and the panel floats right into view.
+It won't take over your desktop, switch apps, or make you hunt for a browser tab first.
 
 
-可以用面板中的「历史对话」随时切换到之前的任意对话。
+### Full-Featured ✨
 
-### 深度思考 📍
+Almost everything the web version can do
 
-  <img src="docs/images/DSS_Deep_thinking.gif" alt="DS Station 历史对话功能" width="480">
+- Answers **stream in token by token**
+- **Stop** anytime; also **continue generating** whenever you want
+- **DeepThink** works just like on the web
+- **Smart Search** is enabled by default
+- Start a **New Chat** to conveniently spin up a fresh conversation
 
-像在网页上一样查看思考的过程
+### Chat History 📍
 
-### 智能搜索 📍
-
-  <img src="docs/images/DSS_Intelligent_search.gif" alt="DS Station 历史对话功能" width="480">
-
-可以详细查看信息来源渠道
-
-
----
+  <img src="docs/images/DSS_Historical_records.gif" alt="DS Station chat history" width="480">
 
 
+Use "History" in the panel to jump back to any previous conversation at any time.
 
-## 🎛 其他
+### DeepThink 📍
 
-- **深浅色**可跟随系统，也可以在设置里锁定为浅色 / 深色；
-- **呼出快捷键可改**：想换成自己的组合键，到设置里点一下重新录制
-- **退出登录**：清掉本机登录态，聊天记录不受影响
+  <img src="docs/images/DSS_Deep_thinking.gif" alt="DS Station DeepThink" width="480">
+
+See the reasoning process just like on the web
+
+### Smart Search 📍
+
+  <img src="docs/images/DSS_Intelligent_search.gif" alt="DS Station Smart Search" width="480">
+
+Inspect the sources behind each answer in detail
+
+### Detect & Submit Terminal Output 📍
+
+  <img src="docs/images/DSS_Identify_terminal.png" alt="Detecting terminal output" width="480">
+
+Detect and submit terminal output to help troubleshoot issues
+
 
 ---
 
-## 📦 安装
 
-1. 从 [Releases](../../releases) 下载最新的 `.dmg`
-2. 打开 dmg，把 `DS Station` 拖进「应用程序」
-3. 首次启动：在「应用程序」里**右键 → 打开**，再点一次「打开」
 
-> 本应用没有 Apple 开发者签名和公证，所以系统会拦一下。
-> 如果提示「已损坏」，只需在终端执行一次：
+## 🎛 Extras
+
+- **Light / Dark mode** can follow your system, or be locked to light / dark in Settings;
+- **Customizable hotkey**: to use your own combo, just re-record it in Settings
+- **Sign out**: clears the local login state without affecting your chat history
+
+---
+
+## 📦 Installation
+
+1. Download the latest `.dmg` from [Releases](../../releases)
+2. Open the dmg and drag `DS Station` into "Applications"
+3. First launch: in "Applications", **right-click → Open**, then click "Open" again
+
+> This app isn't signed or notarized with an Apple Developer certificate, so the system will block it once.
+> If you see an "app is damaged" warning, just run this once in Terminal:
 >
 > ```bash
 > xattr -cr "/Applications/DS Station.app"
 > ```
 
-或者在 系统设置 → 隐私安全 → 下滑找到“安全性” → 点击“仍然打开”
+Or go to System Settings → Privacy & Security → scroll down to "Security" → click "Open Anyway"
 
 ---
 
-## ⌨️ 快捷键
+## ⌨️ Keyboard Shortcuts
 
-| 操作 | 快捷键 |
+| Action | Shortcut |
 |---|---|
-| 呼出 / 收起快捷窗口 | <kbd>⌥</kbd><kbd>Space</kbd> |
-| 收起快捷窗口 | <kbd>Esc</kbd> |
-| 历史对话 | <kbd>⌘</kbd><kbd>Y</kbd> |
-| 新对话 | <kbd>⌘</kbd><kbd>N</kbd> |
+| Show / hide Quick Window | <kbd>⌥</kbd><kbd>Space</kbd> |
+| Hide Quick Window | <kbd>Esc</kbd> |
+| Chat History | <kbd>⌘</kbd><kbd>Y</kbd> |
+| New Chat | <kbd>⌘</kbd><kbd>N</kbd> |
 
-可以在设置中调整
+Customizable in Settings
 ---
 
-## 🔒 隐私
-- **不保存你的账号密码**，登录态只存在本机
-- 不读取、不上传、不备份你的聊天记录
-- 没有任何埋点，也不收集任何统计信息
+## 🔒 Privacy
+- **Your account credentials are never stored**; the login state lives only on your device
+- Your chat history is never read, uploaded, or backed up
+- No tracking, no analytics, no statistics collected
 
 
 ---
 
-## 📌 说明
+## 📌 Notes
 
-本项目是个人开发的**非官方**客户端，与 DeepSeek 官方无关。
+This project is a personally developed **unofficial** client and is not affiliated with DeepSeek.
 
-使用时仍需遵守 DeepSeek 的服务条款。
+You must still comply with DeepSeek's Terms of Service when using it.
 
-如果你觉得它好用，请Star；遇到问题欢迎反馈。
+If you find it useful, please Star the repo; issues and feedback are welcome.
 
 ---
 
