@@ -3,8 +3,9 @@
 </p>
 
 <h1 align="center">DS Station 🐬</h1>
-English | [简体中文](README_ZH.md) 
+
 <p align="center">
+  English |  <a href="README_ZH.md">简体中文</a><br>
   No browser, no tab switching<br>
   Just press <kbd>⌥</kbd><kbd>Space</kbd> to quickly ask DeepSeek anything.
 </p>

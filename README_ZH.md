@@ -3,8 +3,8 @@
 </p>
 
 <h1 align="center">DS Station 🐬</h1>
-[English](REAFME.md)| 简体中文
 <p align="center">
+  <a href="README.md">English </a>|  简体中文<br>
   不用开浏览器，不用切网页<br>
   按一下 <kbd>⌥</kbd><kbd>Space</kbd>，就能快速向DeepSeek提问。
 </p>
