@@ -66,6 +66,11 @@ const api: DsApi = {
   selectQuickListHistory: (id: string) => ipcRenderer.send('ds:list-history-select', id),
   loadMoreQuickListHistory: () => ipcRenderer.send('ds:list-history-more'),
   toggleQuickListTerminal: (id: string) => ipcRenderer.send('ds:list-terminal-toggle', id),
+  updateQuickTerminalList: (options) => ipcRenderer.send('ds:list-terminal-update', options),
+  createTerminalSnapshot: (terminalId: string) =>
+    ipcRenderer.invoke('ds:create-terminal-snapshot', terminalId),
+  removeTerminalSnapshot: (terminalId: string) =>
+    ipcRenderer.send('ds:remove-terminal-snapshot', terminalId),
   sendQuickListKey: (key: 'ArrowUp' | 'ArrowDown' | 'Enter') =>
     ipcRenderer.send('ds:list-key', key),
   onQuickListEvent: (callback: (event: QuickListEvent) => void) => {

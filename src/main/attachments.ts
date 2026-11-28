@@ -18,7 +18,10 @@ import {
   classifyAttachment,
   extensionOf,
 } from '../shared/attachments'
-import { TERMINAL_GENERATED_MAX_FILES } from '../shared/constants'
+import {
+  TERMINAL_ATTACHMENT_MARKER,
+  TERMINAL_GENERATED_MAX_FILES,
+} from '../shared/constants'
 import { getDeepseekSession } from './session'
 
 export const MAX_ATTACHMENTS = 20
@@ -59,7 +62,9 @@ const TEMP_DIR = join(tmpdir(), 'ds-station-attachments')
 /** 终端生成的 md 单独放一个目录，便于数量限制和退出清空 */
 const GENERATED_TEXT_DIR = join(TEMP_DIR, 'generated-text')
 /** 旧版本直接放在 TEMP_DIR 里的终端文件名 */
-const LEGACY_TERMINAL_MD = /^terminal-.*\.md$/i
+const LEGACY_TERMINAL_MD = /^(?:DSS_APP_TERMINAL__)?terminal-.*\.md$/i
+/** 当前终端卡片对应的本地 md 快照：terminalWindowId → path */
+const terminalSnapshotPaths = new Map<string, string>()
 const MAX_THUMB_BYTES = 48 * 1024
 const MAX_THUMB_HARD_BYTES = 96 * 1024
 const FALLBACK_DECODE_MAX_BYTES = 8 * 1024 * 1024
@@ -325,6 +330,9 @@ function forgetPendingByPath(path: string): void {
     generatedIds.delete(id)
     removeIdFromOrder(id)
   }
+  for (const [terminalId, snapshotPath] of terminalSnapshotPaths) {
+    if (snapshotPath === path) terminalSnapshotPaths.delete(terminalId)
+  }
 }
 
 /**
@@ -371,6 +379,100 @@ async function pruneGeneratedTextFiles(maxKeep: number): Promise<void> {
     await removeFile(file.path)
     forgetPendingByPath(file.path)
   }
+}
+
+function snapshotFileName(date = new Date()): string {
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return (
+    `${TERMINAL_ATTACHMENT_MARKER}terminal-` +
+    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-` +
+    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}-` +
+    `${randomBytes(3).toString('hex')}.md`
+  )
+}
+
+/**
+ * 添加终端卡片时先创建一个空 md 文件。
+ * 之后抓到内容会覆盖它；抓取失败时这个空文件仍然可以随消息发送。
+ */
+export async function createTerminalSnapshot(terminalId: string): Promise<string> {
+  await ensureGeneratedTextDir()
+  await pruneGeneratedTextFiles(TERMINAL_GENERATED_MAX_FILES - 1)
+
+  const path = join(GENERATED_TEXT_DIR, snapshotFileName())
+  await fs.writeFile(path, '', { encoding: 'utf8', mode: 0o600 })
+  terminalSnapshotPaths.set(terminalId, path)
+  return path
+}
+
+export function getTerminalSnapshotPath(terminalId: string): string | null {
+  return terminalSnapshotPaths.get(terminalId) ?? null
+}
+
+/** 写入快照；如果卡片已被替换/移除，丢弃这次写入 */
+export async function writeTerminalSnapshot(
+  terminalId: string,
+  path: string,
+  content: string,
+): Promise<boolean> {
+  if (terminalSnapshotPaths.get(terminalId) !== path) return false
+  await fs.writeFile(path, content, { encoding: 'utf8', mode: 0o600 })
+  return true
+}
+
+/** 卡片被移除：删除当前快照和可能已生成的 pending 附件 */
+export async function removeTerminalSnapshot(terminalId: string): Promise<void> {
+  const path = terminalSnapshotPaths.get(terminalId)
+  if (!path) return
+  terminalSnapshotPaths.delete(terminalId)
+  forgetPendingByPath(path)
+  await removeFile(path)
+}
+
+function pendingAttachmentByPath(path: string): PendingAttachment | undefined {
+  for (const attachment of pending.values()) {
+    if (attachment.path === path) return attachment
+  }
+  return undefined
+}
+
+/** 把当前快照文件注册成可上传的终端附件；重试时复用同一个 pending 记录 */
+export async function createAttachmentFromTerminalSnapshot(
+  terminalId: string,
+  accept: string,
+  labels: { title: string; filter: string; button: string },
+): Promise<AttachmentPickResult> {
+  let path = terminalSnapshotPaths.get(terminalId)
+  if (!path) path = await createTerminalSnapshot(terminalId)
+
+  try {
+    await fs.stat(path)
+  } catch {
+    // 可能被 50 个上限清理掉了：重新建一个空文件
+    path = await createTerminalSnapshot(terminalId)
+    terminalSnapshotPaths.set(terminalId, path)
+  }
+
+  const existing = pendingAttachmentByPath(path)
+  if (existing) {
+    try {
+      existing.size = (await fs.stat(path)).size
+    } catch {
+      // 忽略
+    }
+    // 上一次发送失败后重试：重置状态，让它重新走一遍附件注入
+    existing.status = 'uploading'
+    existing.error = undefined
+    existing.retryable = undefined
+    existing.prepareError = undefined
+    existing.prepared = false
+    const { path: _path, mime: _mime, ...safe } = existing
+    return { attachments: [safe], rejected: [] }
+  }
+
+  const result = await validatePaths([path], accept, labels)
+  if (result.attachments.length) generatedIds.add(result.attachments[0].id)
+  return result
 }
 
 /**
@@ -536,6 +638,7 @@ export function cleanupGeneratedAttachments(): void {
     }
   }
   generatedIds.clear()
+  terminalSnapshotPaths.clear()
 
   // 清空整个生成目录（包括不在 pending 里的残留文件）
   try {

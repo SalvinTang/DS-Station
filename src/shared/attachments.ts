@@ -10,6 +10,8 @@
  * 这里只做同一套分类，保证已发送消息里的预览入口和网页一致。
  */
 
+import { TERMINAL_ATTACHMENT_MARKER } from './constants'
+
 export type AttachmentKind = 'image' | 'pdf' | 'text' | 'file'
 
 /** 与网页端 dH 保持一致；部分格式网页可能转码后预览 */
@@ -68,4 +70,15 @@ export function acceptExtensions(accept: string): string[] {
     out.push(item)
   }
   return out
+}
+
+/** 通过文件名判断历史附件是否由本应用生成的终端 md */
+export function isTerminalAttachmentName(name: string): boolean {
+  const lower = name.toLowerCase()
+  if (!lower.endsWith('.md')) return false
+  return (
+    name.startsWith(TERMINAL_ATTACHMENT_MARKER) ||
+    // 兼容加标记前生成的旧终端 md
+    /^terminal-\d{8}-\d{6}-[0-9a-f]+\.md$/i.test(name)
+  )
 }

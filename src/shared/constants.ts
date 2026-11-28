@@ -61,3 +61,9 @@ export const TERMINAL_CAPTURE_MAX_CHARS = 20_000
 
 /** 应用生成的终端 md 临时文件最多同时存在多少个 */
 export const TERMINAL_GENERATED_MAX_FILES = 50
+
+/**
+ * 终端附件文件名前缀。
+ * 历史附件没有本地的 terminal 标记，只能靠文件名识别出这是终端 md。
+ */
+export const TERMINAL_ATTACHMENT_MARKER = 'DSS_APP_TERMINAL__'

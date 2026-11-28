@@ -16,13 +16,13 @@ import type {
 const MAX_HISTORY_ITEMS = 50
 
 const TERMINAL_APP_ICON = `<svg viewBox="0 0 28 28" fill="none" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="6" fill="#2C2C2E"></rect><path d="M7.6 9.6l3.8 3.4-3.8 3.4M13.4 17h6.8" stroke="#F9FAFB" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path></svg>`
-const TERMINAL_PLUS_ICON = `<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="6" fill="currentColor"></circle><path d="M6 3v6M3 6h6" stroke="var(--history-bg)" stroke-width="1.3" stroke-linecap="round"></path></svg>`
 const TERMINAL_MINUS_ICON = `<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="6" fill="currentColor"></circle><path d="M3 6h6" stroke="var(--history-bg)" stroke-width="1.3" stroke-linecap="round"></path></svg>`
 
 /** 文案还没拉回来时的兜底 */
 const FALLBACK: Record<string, string> = {
   'quick.noHistory': '无历史对话',
   'quick.terminalPanelTitle': '终端',
+  'quick.terminalLoading': '加载中',
   'quick.terminalNoWindows': '未发现终端窗口',
   'quick.terminalAdd': '添加终端',
   'quick.terminalRemove': '移除终端',
@@ -53,6 +53,7 @@ let terminalWindows: TerminalWindowInfo[] = []
 let terminalError: string | null = null
 let terminalAttached = new Set<string>()
 let terminalSelected = -1
+let terminalLoading = false
 
 function t(key: string): string {
   return messages[key] || FALLBACK[key] || key
@@ -226,8 +227,60 @@ function setTerminalSelection(index: number, scroll = true): void {
 }
 
 function renderTerminalEmpty(): void {
-  terminalEmpty.textContent = terminalError || t('quick.terminalNoWindows')
+  terminalEmpty.textContent = terminalLoading
+    ? t('quick.terminalLoading')
+    : terminalError || t('quick.terminalNoWindows')
   terminalEmpty.hidden = terminalWindows.length > 0
+}
+
+function createTerminalItem(
+  windowInfo: TerminalWindowInfo,
+  added: boolean,
+): HTMLButtonElement {
+  const item = document.createElement('button')
+  item.type = 'button'
+  item.className = 'terminal-item'
+  item.dataset.terminalId = windowInfo.id
+  item.classList.toggle('added', added)
+  item.title = windowInfo.name
+
+  const dot = document.createElement('span')
+  dot.className = 'terminal-item-dot'
+  dot.setAttribute('aria-hidden', 'true')
+  dot.textContent = '·'
+  item.appendChild(dot)
+
+  const name = document.createElement('span')
+  name.className = 'terminal-item-name'
+  name.textContent = windowInfo.name || t('quick.terminalCardName')
+  item.appendChild(name)
+
+  const action = document.createElement('span')
+  action.className = 'terminal-item-action'
+  action.innerHTML = TERMINAL_MINUS_ICON
+  action.title = added ? t('quick.terminalRemove') : ''
+  item.appendChild(action)
+
+  item.addEventListener('click', () => {
+    const items = terminalItemElements()
+    const index = items.indexOf(item)
+    if (index >= 0) setTerminalSelection(index, false)
+    window.ds?.toggleQuickListTerminal(windowInfo.id)
+  })
+  return item
+}
+
+function refreshTerminalItem(
+  item: HTMLButtonElement,
+  windowInfo: TerminalWindowInfo,
+  added: boolean,
+): void {
+  item.title = windowInfo.name
+  const name = item.querySelector('.terminal-item-name') as HTMLElement | null
+  if (name) name.textContent = windowInfo.name || t('quick.terminalCardName')
+  item.classList.toggle('added', added)
+  const action = item.querySelector('.terminal-item-action') as HTMLElement | null
+  if (action) action.title = added ? t('quick.terminalRemove') : ''
 }
 
 function renderTerminal(): void {
@@ -236,30 +289,69 @@ function renderTerminal(): void {
   terminalList.replaceChildren()
   terminalSelected = -1
 
-  terminalWindows.forEach((windowInfo, index) => {
-    const added = terminalAttached.has(windowInfo.id)
-    const item = document.createElement('button')
-    item.type = 'button'
-    item.className = 'terminal-item'
-    item.title = windowInfo.name
+  for (const windowInfo of terminalWindows) {
+    terminalList.appendChild(
+      createTerminalItem(windowInfo, terminalAttached.has(windowInfo.id)),
+    )
+  }
 
-    const name = document.createElement('span')
-    name.className = 'terminal-item-name'
-    name.textContent = windowInfo.name || t('quick.terminalCardName')
-    item.appendChild(name)
+  renderTerminalEmpty()
+  reportHeight()
+}
 
-    const action = document.createElement('span')
-    action.className = 'terminal-item-action'
-    action.innerHTML = added ? TERMINAL_MINUS_ICON : TERMINAL_PLUS_ICON
-    action.title = added ? t('quick.terminalRemove') : t('quick.terminalAdd')
-    item.appendChild(action)
+/** 轮询更新：按窗口 id 增量更新名称/新增/减少，不重建已存在的行 */
+function updateTerminalList(
+  windows: TerminalWindowInfo[],
+  error: string | null,
+  attachedIds: string[],
+): void {
+  terminalError = error
+  terminalAttached = new Set(attachedIds)
+  terminalLoading = false
 
-    item.addEventListener('click', () => {
-      setTerminalSelection(index, false)
-      window.ds?.toggleQuickListTerminal(windowInfo.id)
-    })
-    terminalList.appendChild(item)
-  })
+  const selectedId =
+    terminalSelected >= 0
+      ? terminalItemElements()[terminalSelected]?.dataset.terminalId ?? null
+      : null
+
+  const incoming = new Map(windows.map((windowInfo) => [windowInfo.id, windowInfo]))
+  const seen = new Set<string>()
+  const displayOrder: TerminalWindowInfo[] = []
+
+  for (const item of terminalItemElements()) {
+    const id = item.dataset.terminalId || ''
+    const windowInfo = incoming.get(id)
+    if (!windowInfo) {
+      item.remove()
+      continue
+    }
+    seen.add(id)
+    displayOrder.push(windowInfo)
+    refreshTerminalItem(item, windowInfo, terminalAttached.has(id))
+  }
+
+  for (const windowInfo of windows) {
+    if (seen.has(windowInfo.id)) continue
+    terminalList.appendChild(
+      createTerminalItem(windowInfo, terminalAttached.has(windowInfo.id)),
+    )
+    displayOrder.push(windowInfo)
+  }
+
+  terminalWindows = displayOrder
+
+  if (selectedId) {
+    const index = terminalItemElements().findIndex(
+      (item) => item.dataset.terminalId === selectedId,
+    )
+    if (index >= 0) setTerminalSelection(index, false)
+    else {
+      terminalSelected = -1
+      for (const item of terminalItemElements()) item.classList.remove('selected')
+    }
+  } else {
+    terminalSelected = -1
+  }
 
   renderTerminalEmpty()
   reportHeight()
@@ -344,6 +436,7 @@ function handleEvent(event: QuickListEvent): void {
         terminalWindows = event.terminal?.windows ?? []
         terminalError = event.terminal?.error ?? null
         terminalAttached = new Set(event.terminal?.attachedIds ?? [])
+        terminalLoading = event.terminal?.loading === true
         renderTerminal()
       }
       reportHeight()
@@ -355,6 +448,12 @@ function handleEvent(event: QuickListEvent): void {
       renderHistoryItems(event.items, event.append)
       historyHasMore = event.hasMore
       if (!event.hasMore) historyLoadPending = false
+      break
+    }
+
+    case 'terminal-update': {
+      if (kind !== 'terminal') break
+      updateTerminalList(event.windows, event.error ?? null, event.attachedIds)
       break
     }
 

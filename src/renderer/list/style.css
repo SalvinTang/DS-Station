@@ -74,13 +74,10 @@ body {
   box-shadow: var(--shadow-popover);
 }
 
-/* 固定高度：内容多少都不会让窗口在出现后改尺寸，也就没有高度跳变 */
-.list-panel[data-kind='history'] {
-  height: 166px;
-}
-
+/* 固定高度：两个列表一致，内容多少都不会让窗口在出现后改尺寸 */
+.list-panel[data-kind='history'],
 .list-panel[data-kind='terminal'] {
-  height: 182px;
+  height: 166px;
 }
 
 /* 指向「历史 / 应用」胶囊的小尾巴，位置由主进程按按钮中心算 */
@@ -232,7 +229,8 @@ body {
   height: 30px;
   display: flex;
   align-items: center;
-  padding: 0 30px 0 30px;
+  /* 和上方终端 icon 的左边缘对齐；默认不在右侧预留加减号空间 */
+  padding: 0 3px;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -247,9 +245,18 @@ body {
   background: var(--hover-bg);
 }
 
+.terminal-item-dot {
+  flex: none;
+  margin-right: 6px;
+  opacity: 0.65;
+}
+
 .terminal-item-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  /* 空间不够直接截断，不显示省略号，尽量多显示名称 */
+  text-overflow: clip;
   white-space: nowrap;
 }
 
@@ -262,6 +269,19 @@ body {
   place-items: center;
   color: var(--text);
   pointer-events: none;
+  opacity: 0;
+}
+
+/* 只有已添加的窗口在高亮（悬停或键盘选中）时才显示减号 */
+.terminal-item.added:hover,
+.terminal-item.added.selected {
+  /* 减号出现时再给右侧让出空间 */
+  padding-right: 30px;
+}
+
+.terminal-item.added:hover .terminal-item-action,
+.terminal-item.added.selected .terminal-item-action {
+  opacity: 1;
 }
 
 .terminal-item-action svg {
@@ -274,7 +294,7 @@ body {
   flex: 1;
   display: flex;
   align-items: center;
-  padding: 0 10px 0 30px;
+  padding: 0 10px 0 3px;
   color: var(--placeholder);
   font-size: 12px;
   line-height: 30px;

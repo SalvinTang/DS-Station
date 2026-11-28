@@ -17,17 +17,22 @@ import type {
  * - 列表打开/关闭、两个列表切换都不会动快捷窗口。
  */
 
-/** 和快捷窗口里原来的气泡一致 */
-const LIST_WIDTH = 206
+/**
+ * 列表宽度：历史 200，终端 220。
+ * 左边缘使用同一个基准，终端只向右多出 20px。
+ */
+const PANEL_WIDTHS: Record<QuickListKind, number> = {
+  history: 200,
+  terminal: 220,
+}
+/** 左侧基准：两个列表左边缘对齐 */
+const ANCHOR_HALF_WIDTH = PANEL_WIDTHS.history / 2
 /** 气泡下方指向按钮的小尾巴高度 */
 const LIST_TAIL_HEIGHT = 13
 /** 气泡底边离按钮顶边的距离 */
 const LIST_GAP = 12
-/** 固定面板高度（含 1px 边框） */
-const PANEL_HEIGHTS: Record<QuickListKind, number> = {
-  history: 166,
-  terminal: 182,
-}
+/** 两个列表共用同一高度（含 1px 边框） */
+const PANEL_HEIGHT = 166
 /** 渲染层迟迟没有上报时就先显示，避免异常情况下列表永远不出来 */
 const SHOW_FALLBACK_MS = 80
 
@@ -37,7 +42,8 @@ export class QuickListWindow {
   private ready = false
   private kind: QuickListKind | null = null
   private anchor: QuickListAnchor | null = null
-  private panelHeight = PANEL_HEIGHTS.history
+  private panelWidth = PANEL_WIDTHS.history
+  private panelHeight = PANEL_HEIGHT
   private visible = false
   private pendingShow = false
   private showTimer: NodeJS.Timeout | null = null
@@ -50,8 +56,8 @@ export class QuickListWindow {
   ) {
     this.window = new BrowserWindow({
       parent,
-      width: LIST_WIDTH,
-      height: PANEL_HEIGHTS.history + LIST_TAIL_HEIGHT,
+      width: PANEL_WIDTHS.history,
+      height: PANEL_HEIGHT + LIST_TAIL_HEIGHT,
       show: false,
       frame: false,
       modal: false,
@@ -110,7 +116,8 @@ export class QuickListWindow {
   show(kind: QuickListKind, anchor: QuickListAnchor, init: QuickListEvent): void {
     this.kind = kind
     this.anchor = anchor
-    this.panelHeight = PANEL_HEIGHTS[kind]
+    this.panelWidth = PANEL_WIDTHS[kind]
+    this.panelHeight = PANEL_HEIGHT
     this.visible = this.window.isVisible()
     this.pendingShow = true
     this.lastTailX = -1
@@ -212,10 +219,11 @@ export class QuickListWindow {
     })
     const area = display.workArea
 
-    let x = Math.round(quick.x + this.anchor.centerX - LIST_WIDTH / 2)
+    // 两个列表左边缘使用同一个基准；终端宽度多出的 20px 只向右扩展
+    let x = Math.round(quick.x + this.anchor.centerX - ANCHOR_HALF_WIDTH)
     x = Math.min(
       Math.max(x, area.x + 4),
-      Math.max(area.x + 4, area.x + area.width - LIST_WIDTH - 4),
+      Math.max(area.x + 4, area.x + area.width - this.panelWidth - 4),
     )
 
     // 尾巴尖落在按钮上沿略下方；两个列表都按同一套公式，垂直位置保持一致
@@ -223,14 +231,14 @@ export class QuickListWindow {
     let y = bottom - height
     if (y < area.y + 4) y = area.y + 4
 
-    this.window.setBounds({ x, y, width: LIST_WIDTH, height })
+    this.window.setBounds({ x, y, width: this.panelWidth, height })
 
     /*
      * --tail-x 是尾巴左边缘，不是中心：内层三角形宽 14px，
      * 所以要用按钮中心减 7px，尖角才会正对按钮中心。
      */
     const tailCenter = Math.round(quick.x + this.anchor.centerX - x)
-    const tailX = Math.min(Math.max(tailCenter - 7, 10), LIST_WIDTH - 22)
+    const tailX = Math.min(Math.max(tailCenter - 7, 10), this.panelWidth - 22)
     if (tailX !== this.lastTailX) {
       this.lastTailX = tailX
       this.sendEvent({ type: 'tail', x: tailX })

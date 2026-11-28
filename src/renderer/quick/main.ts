@@ -28,7 +28,10 @@ import type {
   TerminalWindowListResult,
 } from '../../shared/types'
 import { renderAiContent, setMarkdownLabels } from './markdown'
-import { formatAttachmentSize } from '../../shared/attachments'
+import {
+  formatAttachmentSize,
+  isTerminalAttachmentName,
+} from '../../shared/attachments'
 import { clearMarkdownCache, renderApiMarkdown } from './markdown-render'
 
 const MIN_WINDOW_HEIGHT = 100
@@ -276,6 +279,8 @@ const searchPanelList = document.getElementById('searchPanelList') as HTMLElemen
 let searchPanelOpen = false
 /** 本地待发送附件 */
 let attachments: AttachmentInfo[] = []
+/** 本地终端卡片 id → 已生成的真实上传附件；用于当前消息卡片升级为可预览 */
+const terminalSentAttachments = new Map<string, AttachmentInfo>()
 /** 托盘首次出现前，先为它预留的空态窗口高度 */
 let trayReserveHeight = 0
 /** 正在等窗口长高；多个附件操作共用同一次预留 */
@@ -341,6 +346,10 @@ let terminalPanelLoading = false
 let terminalWindows: TerminalWindowInfo[] = []
 let terminalError: string | null = null
 let terminalRequestToken = 0
+/** 列表打开期间每 1.5 秒扫描一次终端窗口 */
+let terminalPollTimer: number | undefined
+let terminalPollInFlight = false
+let terminalPollToken = 0
 /** 历史对话加载后的落点，等布局稳定（字体/图片/窗口动画）再对齐一次 */
 let historyLandingGroup: HTMLElement | null = null
 /** 窗口展开动画期间还有历史落点要在动画结束后校正 */
@@ -553,7 +562,12 @@ function syncSendState(): void {
     attachments.length >= 20 ? t('quick.attachLimit') : t('quick.attach')
   attachButton.setAttribute('aria-label', attachButton.title)
   appButton.disabled =
-    busy || stopping || historyLoading || terminalPanelLoading || trayReservePromise !== null
+    busy ||
+    stopping ||
+    historyLoading ||
+    // 列表已经打开时保持可点，用来再次点击关闭；只有“等待出列表”的阶段禁用
+    (terminalPanelLoading && !terminalPanelOpen) ||
+    trayReservePromise !== null
   appButton.title = t('quick.appApply')
   appButton.setAttribute('aria-label', appButton.title)
 }
@@ -621,7 +635,7 @@ function togglePressed(element: Element | null): void {
 // ── 上传附件 ──────────────────────────────────────────────────
 
 function attachmentMeta(attachment: AttachmentInfo): string {
-  if (attachment.terminal) return t('quick.terminalCardFormat')
+  if (attachment.terminal || attachment.terminalStyle) return t('quick.terminalCardFormat')
   const label = attachment.ext ? attachment.ext.toLowerCase() : 'file'
   return `${label} ${formatAttachmentSize(attachment.size)}`
 }
@@ -640,7 +654,7 @@ function attachmentFailureText(attachment: AttachmentInfo): string {
 }
 
 function attachmentStatusText(attachment: AttachmentInfo): string {
-  if (attachment.terminal) return t('quick.terminalCardFormat')
+  if (attachment.terminal || attachment.terminalStyle) return t('quick.terminalCardFormat')
   if (attachment.status === 'error') return attachmentFailureText(attachment)
   if (attachment.status === 'uploading' || attachment.status === 'parsing') {
     return t('quick.attachUploading')
@@ -649,7 +663,7 @@ function attachmentStatusText(attachment: AttachmentInfo): string {
 }
 
 function attachmentIconType(attachment: AttachmentInfo): keyof typeof FILE_ICONS {
-  if (attachment.terminal) return 'terminal'
+  if (attachment.terminal || attachment.terminalStyle) return 'terminal'
   const ext = attachment.ext.toLowerCase()
   if (ext === 'pdf') return 'pdf'
   if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') return 'sheet'
@@ -705,7 +719,7 @@ function makeAttachmentCard(attachment: AttachmentInfo, options: { removable?: b
   const card = document.createElement('div')
   card.className = 'attach-card'
   card.dataset.attachmentId = attachment.id
-  if (attachment.terminal) card.classList.add('is-terminal')
+  if (attachment.terminal || attachment.terminalStyle) card.classList.add('is-terminal')
   const retryable =
     !editing && attachment.status === 'error' && attachment.retryable === true
   if (attachment.status === 'error') card.classList.add('is-error')
@@ -774,8 +788,14 @@ function makeMessageAttachmentCard(attachment: AttachmentInfo): HTMLElement {
   card.type = 'button'
   card.className = 'msg-attachment'
   card.dataset.attachmentId = attachment.id
-  if (attachment.terminal) card.classList.add('is-terminal')
-  const clickable = attachment.previewable && attachment.status !== 'error'
+  if (attachment.terminal || attachment.terminalStyle) card.classList.add('is-terminal')
+  if (attachment.terminalId) card.dataset.terminalId = attachment.terminalId
+  const terminalSent =
+    attachment.terminal && attachment.id
+      ? terminalSentAttachments.get(attachment.id)
+      : undefined
+  const previewAttachment = terminalSent ?? attachment
+  const clickable = previewAttachment.previewable && attachment.status !== 'error'
   if (attachment.status === 'error') card.classList.add('is-error')
   if (attachment.kind === 'image') {
     card.classList.add('image-only')
@@ -807,7 +827,8 @@ function makeMessageAttachmentCard(attachment: AttachmentInfo): HTMLElement {
   }
   if (clickable) {
     card.classList.add('previewable')
-    card.addEventListener('click', () => void openAttachmentPreview(attachment))
+    if (terminalSent) card.dataset.terminalReady = '1'
+    card.addEventListener('click', () => void openAttachmentPreview(previewAttachment))
   } else {
     card.disabled = true
   }
@@ -970,6 +991,10 @@ function retryAttachment(attachment: AttachmentInfo): void {
 function removeAttachment(id: string): void {
   const index = attachments.findIndex((attachment) => attachment.id === id)
   if (index < 0) return
+  const removing = attachments[index]
+  if (removing?.terminal && typeof removing.terminalId === 'string') {
+    window.ds?.removeTerminalSnapshot(removing.terminalId)
+  }
   if (editing) {
     void window.ds?.removeEditAttachment(id, index)
     editExistingIds.delete(id)
@@ -999,6 +1024,11 @@ function clearAttachments(): void {
   terminalRequestToken += 1
   terminalPanelLoading = false
   resetTerminalPanelUi()
+  for (const attachment of attachments) {
+    if (attachment.terminal && typeof attachment.terminalId === 'string') {
+      window.ds?.removeTerminalSnapshot(attachment.terminalId)
+    }
+  }
   attachments = []
   pendingSubmission = null
   attachmentStatusUntil = 0
@@ -1083,6 +1113,9 @@ function addTerminalCard(windowInfo: TerminalWindowInfo): boolean {
     terminalId: windowInfo.id,
   })
 
+  // 先让主进程建好本地空 md；内容抓到后会覆盖这个文件
+  void window.ds?.createTerminalSnapshot(windowInfo.id)
+
   // 托盘第一次出现：先撑高窗口，再放卡片
   void (async () => {
     await reserveTraySpaceIfNeeded()
@@ -1092,7 +1125,10 @@ function addTerminalCard(windowInfo: TerminalWindowInfo): boolean {
   return true
 }
 
-/** 应用按钮：一个窗口直接加卡片，多窗口/无窗口/已有卡片时打开列表 */
+/**
+ * 应用按钮：每次点击都重新枚举终端窗口，列表名称是本次打开的快照。
+ * 列表显示后不再跟随 Terminal 标题变化更新。
+ */
 async function handleAppApply(): Promise<void> {
   if (terminalPanelOpen) {
     closeTerminalPanel()
@@ -1109,9 +1145,24 @@ async function handleAppApply(): Promise<void> {
   const hadHistory = historyOpen
   if (historyOpen) applyHistoryPanel(false)
 
-  terminalPanelLoading = true
-  syncSendState()
   const token = ++terminalRequestToken
+  terminalPanelLoading = true
+  setAppPanelPressed(true)
+  syncSendState()
+
+  /*
+   * 每次打开都重新枚举，不使用上一次的名称缓存。
+   * 枚举很快时直接显示最终列表；超过 40ms 还没回来就先打开“加载中”，
+   * 拿到结果后渲染一次名称，之后冻结。
+   */
+  let loadingShown = false
+  let loadingTimer: number | undefined
+  loadingTimer = window.setTimeout(() => {
+    loadingTimer = undefined
+    if (token !== terminalRequestToken || !terminalPanelLoading) return
+    loadingShown = true
+    openTerminalPanel(true)
+  }, 40)
 
   let result: TerminalWindowListResult | null = null
   try {
@@ -1120,9 +1171,14 @@ async function handleAppApply(): Promise<void> {
     result = null
   }
 
+  if (loadingTimer !== undefined) {
+    window.clearTimeout(loadingTimer)
+    loadingTimer = undefined
+  }
   if (token !== terminalRequestToken) return
   terminalPanelLoading = false
   syncSendState()
+
   if (!result) {
     terminalWindows = []
     terminalError = t('quick.terminalFailed')
@@ -1137,19 +1193,27 @@ async function handleAppApply(): Promise<void> {
         ? t('quick.terminalPermission')
         : t('quick.terminalFailed')
       : null
+  updateTerminalCardNames(terminalWindows)
 
+  /*
+   * 只有一个窗口、且 loading 还没出现：保持原来的直接加卡片，不弹列表。
+   * 如果 loading 已经出现，就用这次枚举的结果渲染成一行列表，避免闪现后消失。
+   */
   if (
+    !loadingShown &&
     !terminalError &&
     terminalWindows.length === 1 &&
     !terminalAttachmentFor(terminalWindows[0].id)
   ) {
-    // 没有终端列表可切，历史列表需要显式收起
+    setAppPanelPressed(false)
     if (hadHistory) window.ds?.toggleQuickHistory(false)
     addTerminalCard(terminalWindows[0])
     return
   }
 
+  // 本次打开的最终快照；列表打开后会每 1.5 秒刷新名称/新增/减少
   openTerminalPanel()
+  if (!terminalError) startTerminalPolling()
 }
 
 // ── 历史对话弹框 ─────────────────────────────────────────────
@@ -1194,7 +1258,14 @@ function requestHistoryToggle(selectFirst = false): void {
   if (busy || stopping || historyLoading || editing) return
 
   // 终端列表开着时直接切内容，不先隐藏再出现
-  if (terminalPanelOpen) terminalPanelOpen = false
+  if (terminalPanelOpen || terminalPanelLoading) {
+    terminalPanelOpen = false
+    terminalPanelLoading = false
+    terminalRequestToken += 1
+    stopTerminalPolling()
+    setAppPanelPressed(false)
+    syncSendState()
+  }
 
   // 先给按钮按下反馈；主进程确认后还会再推一次 history-panel
   applyHistoryPanel(true)
@@ -1207,31 +1278,144 @@ function requestHistoryToggle(selectFirst = false): void {
 
 // ── 终端窗口列表（独立窗口） ─────────────────────────────────
 
-function openTerminalPanel(): void {
+function setAppPanelPressed(pressed: boolean): void {
+  appButton.setAttribute('aria-pressed', String(pressed))
+}
+
+function terminalAttachedIds(): string[] {
+  return attachments
+    .filter(
+      (attachment): attachment is AttachmentInfo & { terminalId: string } =>
+        attachment.terminal === true && typeof attachment.terminalId === 'string',
+    )
+    .map((attachment) => attachment.terminalId)
+}
+
+/** 名称放在后台异步更新，卡片状态/宽度不受影响 */
+function updateTerminalCardNames(windows: TerminalWindowInfo[]): void {
+  const names = new Map(windows.map((windowInfo) => [windowInfo.id, windowInfo.name]))
+  let changed = false
+
+  attachments = attachments.map((attachment) => {
+    if (!attachment.terminal || !attachment.terminalId) return attachment
+    const name = names.get(attachment.terminalId)
+    if (!name || name === attachment.name) return attachment
+    changed = true
+    return { ...attachment, name }
+  })
+
+  if (!changed) return
+  for (const attachment of attachments) {
+    if (!attachment.terminal) continue
+    const card = Array.from(attachmentTray.children).find(
+      (child) => (child as HTMLElement).dataset.attachmentId === attachment.id,
+    ) as HTMLElement | undefined
+    const name = card?.querySelector('.attach-name') as HTMLElement | null
+    if (name) name.textContent = attachment.name
+  }
+}
+
+function stopTerminalPolling(): void {
+  terminalPollToken += 1
+  if (terminalPollTimer !== undefined) {
+    window.clearInterval(terminalPollTimer)
+    terminalPollTimer = undefined
+  }
+  terminalPollInFlight = false
+}
+
+async function pollTerminalWindows(token: number): Promise<void> {
+  if (token !== terminalPollToken || !terminalPanelOpen || !document.hasFocus()) return
+  if (terminalPollInFlight) return
+
+  terminalPollInFlight = true
+  let result: TerminalWindowListResult | null = null
+  try {
+    result = (await window.ds?.listTerminalWindows()) ?? null
+  } catch {
+    result = null
+  } finally {
+    terminalPollInFlight = false
+  }
+
+  if (token !== terminalPollToken || !terminalPanelOpen || !document.hasFocus()) return
+
+  if (!result) {
+    // 单次扫描失败不清空已有列表，避免误报全部关闭
+    stopTerminalPolling()
+    return
+  }
+
+  if (result.error === 'permission' || result.error === 'failed') {
+    terminalWindows = []
+    terminalError =
+      result.error === 'permission'
+        ? t('quick.terminalPermission')
+        : t('quick.terminalFailed')
+    window.ds?.updateQuickTerminalList({
+      windows: [],
+      error: terminalError,
+      attachedIds: terminalAttachedIds(),
+    })
+    stopTerminalPolling()
+    return
+  }
+
+  terminalWindows = result.windows
+  terminalError = null
+
+  updateTerminalCardNames(terminalWindows)
+  window.ds?.updateQuickTerminalList({
+    windows: terminalWindows,
+    error: null,
+    attachedIds: terminalAttachedIds(),
+  })
+}
+
+function startTerminalPolling(): void {
+  stopTerminalPolling()
+  if (!terminalPanelOpen) return
+  const token = terminalPollToken
+  terminalPollTimer = window.setInterval(() => {
+    void pollTerminalWindows(token)
+  }, 1500)
+}
+
+function openTerminalPanel(loading = false): void {
   terminalPanelOpen = true
+  setAppPanelPressed(true)
+  syncSendState()
   window.ds?.toggleQuickTerminalPanel(true, {
     anchor: listAnchor(appButton),
-    windows: terminalWindows,
-    error: terminalError,
-    attachedIds: attachments
-      .filter(
-        (attachment): attachment is AttachmentInfo & { terminalId: string } =>
-          attachment.terminal === true && typeof attachment.terminalId === 'string',
-      )
-      .map((attachment) => attachment.terminalId),
+    // 加载阶段不显示上一次的快照，避免旧名称短暂出现
+    windows: loading ? [] : terminalWindows,
+    error: loading ? null : terminalError,
+    loading,
+    attachedIds: terminalAttachedIds(),
   })
 }
 
 function closeTerminalPanel(): void {
   if (!terminalPanelOpen) return
   terminalPanelOpen = false
+  terminalPanelLoading = false
+  terminalRequestToken += 1
+  stopTerminalPolling()
+  setAppPanelPressed(false)
+  syncSendState()
   window.ds?.toggleQuickTerminalPanel(false)
 }
 
 function resetTerminalPanelUi(): void {
   terminalPanelOpen = false
+  terminalPanelLoading = false
+  terminalRequestToken += 1
+  stopTerminalPolling()
+  // 不在关闭后保留名称，下一次打开重新枚举最新标题
   terminalWindows = []
   terminalError = null
+  setAppPanelPressed(false)
+  syncSendState()
 }
 
 /** 列表里点了加号 / 减号：只改本地卡片，列表已经由主进程收起 */
@@ -1243,6 +1427,12 @@ function toggleTerminalFromList(id: string): void {
     }
   const existing = terminalAttachmentFor(id)
   terminalPanelOpen = false
+  terminalPanelLoading = false
+  // 取消可能还在后台刷新的枚举，避免列表刚消失又被迟到的结果打开
+  terminalRequestToken += 1
+  stopTerminalPolling()
+  setAppPanelPressed(false)
+  syncSendState()
   if (existing) removeAttachment(existing.id)
   else addTerminalCard(windowInfo)
   focusInput()
@@ -2531,7 +2721,26 @@ function prependOneHistoryMessage(message: HistoryMessage, answerIndex?: number)
   syncUserMessageActions()
 }
 
-/**
+/** 把历史附件中文件名带终端标记的 md 补上仅用于显示的终端样式 */
+function markTerminalHistoryAttachments(messages: HistoryMessage[]): HistoryMessage[] {
+  let changed = false
+  const next = messages.map((message) => {
+    if (!message.attachments?.length) return message
+    let attachmentsChanged = false
+    const attachments = message.attachments.map((attachment) => {
+      if (attachment.terminalStyle || attachment.terminal) return attachment
+      if (!isTerminalAttachmentName(attachment.name)) return attachment
+      attachmentsChanged = true
+      return { ...attachment, terminalStyle: true }
+    })
+    if (!attachmentsChanged) return message
+    changed = true
+    return { ...message, attachments }
+  })
+  return changed ? next : messages
+}
+
+/** 把历史附件中文件名带终端标记的 md 补上仅用于显示的终端样式 *//**
  * 接口历史首屏渲染：
  * 先完整渲染最后一组问答；如果不足两页，再向上补更早的消息到两页。
  */
@@ -3067,7 +3276,7 @@ function submit(): void {
       (attachment): attachment is AttachmentInfo & { terminalId: string } =>
         attachment.terminal === true && typeof attachment.terminalId === 'string',
     )
-    .map((attachment) => attachment.terminalId)
+    .map((attachment) => ({ windowId: attachment.terminalId, cardId: attachment.id }))
   const payload: QuickSubmitPayload = {
     text,
     attachmentIds: selectedAttachments
@@ -3407,6 +3616,21 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
       break
     }
 
+    case 'terminal-attachment-ready': {
+      terminalSentAttachments.set(event.cardId, event.attachment)
+      const cards = Array.from(
+        messagesInner.querySelectorAll<HTMLButtonElement>('.msg-attachment'),
+      ).filter((card) => card.dataset.attachmentId === event.cardId)
+      for (const card of cards) {
+        if (card.dataset.terminalReady === '1') continue
+        card.dataset.terminalReady = '1'
+        card.disabled = false
+        card.classList.add('previewable')
+        card.addEventListener('click', () => void openAttachmentPreview(event.attachment))
+      }
+      break
+    }
+
     case 'history-panel': {
       applyHistoryPanel(event.open)
       break
@@ -3440,8 +3664,9 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
       historyRenderedStart = 0
       historyPrefillRunning = false
 
+      const loadedMessages = markTerminalHistoryAttachments(event.messages)
       if (event.source === 'api') {
-        const plan = renderApiHistoryInitial(event.messages)
+        const plan = renderApiHistoryInitial(loadedMessages)
         const epoch = historyRenderEpoch
         historyPrefillRunning = true
         // 双 rAF：先让最后一组完成一次绘制，再补两页缓冲
@@ -3451,7 +3676,7 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
           })
         })
       } else {
-        for (const message of event.messages) {
+        for (const message of loadedMessages) {
           appendMessage(
             message.role === 'user' ? 'user' : 'ai',
             message.text,
@@ -3513,7 +3738,7 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
     }
 
     case 'history-prepended': {
-      prependMessages(event.messages)
+      prependMessages(markTerminalHistoryAttachments(event.messages))
       historyHasOlder = event.hasOlder
       historyOlderLoading = false
       historyLoader.hidden = true
@@ -3864,6 +4089,7 @@ window.ds?.onQuickCollapseStart(() => finishCollapseReveal())
 
 // 焦点一回到窗口，光标就落在输入框里（从别的 App 切回来、重新唤出都算）
 window.addEventListener('focus', focusInput)
+window.addEventListener('blur', stopTerminalPolling)
 
 // 窗口尺寸变化（输入折行、附件托盘、用户缩放有内容态）
 window.addEventListener('resize', () => {

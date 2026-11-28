@@ -63,6 +63,8 @@ export interface TerminalPanelOptions {
   error?: string | null
   /** 快捷窗口里已经有卡片的终端 id，列表用减号表示 */
   attachedIds: string[]
+  /** 终端窗口还在枚举中：列表先打开显示加载状态 */
+  loading?: boolean
 }
 
 /** 主进程推给独立列表窗口的事件 */
@@ -81,9 +83,17 @@ export type QuickListEvent =
         windows: TerminalWindowInfo[]
         error?: string | null
         attachedIds: string[]
+        loading?: boolean
       }
     }
   | { type: 'history-list'; items: HistoryEntry[]; append: boolean; hasMore: boolean }
+  /** 终端列表轮询更新：窗口存在性、新增、减少和名称变化 */
+  | {
+      type: 'terminal-update'
+      windows: TerminalWindowInfo[]
+      error?: string | null
+      attachedIds: string[]
+    }
   /** 快捷窗口把键盘事件转给列表窗口 */
   | { type: 'list-key'; key: 'ArrowUp' | 'ArrowDown' | 'Enter' }
   /** 尾巴对准的 x 坐标（列表窗口内） */
@@ -190,8 +200,16 @@ export interface AttachmentInfo {
   signedPath?: string
   /** 终端捕获占位卡片：发送时才真正生成 md 并上传 */
   terminal?: boolean
+  /** 历史附件里按文件名识别出的终端 md，仅用于显示终端卡片样式 */
+  terminalStyle?: boolean
   /** 对应的 Terminal 窗口 id；发送时按这个窗口抓取内容 */
   terminalId?: string
+}
+
+/** 提交时的一个终端目标：窗口 id + 快捷窗口里的本地卡片 id */
+export interface QuickTerminalTarget {
+  windowId: string
+  cardId: string
 }
 
 export interface RejectedAttachment {
@@ -287,13 +305,20 @@ export type QuickEvent =
   | { type: 'terminal-panel'; open: boolean }
   /** 独立列表里点了某个终端窗口的加号/减号 */
   | { type: 'terminal-toggle'; id: string }
+  /** 终端 md 已生成：把本地终端卡片升级成可点击的真实附件 */
+  | {
+      type: 'terminal-attachment-ready'
+      cardId: string
+      terminalId: string
+      attachment: AttachmentInfo
+    }
 
 export interface QuickSubmitPayload {
   text: string
   /** 主进程 pickAttachments 返回的本地附件 id；提交时由主进程解析 */
   attachmentIds?: string[]
   /** 发送时按这些 Terminal 窗口分别抓取内容并生成 md 附件 */
-  terminalTargets?: string[]
+  terminalTargets?: QuickTerminalTarget[]
   /** 「深度思考」开关 */
   deepThink: boolean
   /** 「智能搜索」开关 */
@@ -445,6 +470,19 @@ export interface DsApi {
 
   /** 列表里点了某个终端窗口的加号/减号 */
   toggleQuickListTerminal: (id: string) => void
+
+  /** 列表打开期间的轮询结果：更新窗口名称/新增/减少 */
+  updateQuickTerminalList: (options: {
+    windows: TerminalWindowInfo[]
+    error?: string | null
+    attachedIds: string[]
+  }) => void
+
+  /** 添加终端卡片时立即创建一个本地空 md 快照，并异步抓取内容覆盖 */
+  createTerminalSnapshot: (terminalId: string) => Promise<void>
+
+  /** 删除终端卡片对应的本地 md 快照 */
+  removeTerminalSnapshot: (terminalId: string) => void
 
   /** 快捷窗口把 ↑ ↓ / 回车转给列表窗口 */
   sendQuickListKey: (key: 'ArrowUp' | 'ArrowDown' | 'Enter') => void

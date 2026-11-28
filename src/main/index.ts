@@ -14,6 +14,7 @@ import type {
   QuickListEvent,
   QuickMode,
   QuickSubmitPayload,
+  QuickTerminalTarget,
   SearchInfo,
   SettingsSnapshot,
   TerminalPanelOptions,
@@ -26,12 +27,16 @@ import { setQuitting } from './app-state'
 import {
   closeAttachmentPreview,
   createAttachmentBridge,
-  createGeneratedTextAttachment,
+  createAttachmentFromTerminalSnapshot,
+  createTerminalSnapshot,
   cleanupGeneratedAttachments,
   clearHistoryAttachments,
   clearPendingAttachments,
   getPendingAttachmentIndex,
   getPendingAttachments,
+  getTerminalSnapshotPath,
+  writeTerminalSnapshot,
+  removeTerminalSnapshot,
   markAttachmentsSent,
   removePendingAttachment,
   setAttachmentPrepareError,
@@ -59,8 +64,6 @@ import {
   buildTerminalMarkdown,
   captureTerminalText,
   listTerminalWindows,
-  terminalCaptureFileName,
-  type TerminalCaptureError,
 } from './terminal-capture'
 import { createTray, trayDebugState } from './tray'
 import { GUIDE_STEP, GuideWindow } from './windows/guide-window'
@@ -149,6 +152,8 @@ console.log(`[语言] 系统首选=${app.getPreferredSystemLanguages?.()[0] ?? '
 let mainWindow: MainWindow | null = null
 let quickWindow: QuickWindow | null = null
 let listWindow: QuickListWindow | null = null
+/** 快捷窗口最近一次失焦的时刻，用来丢弃失焦后才到的“打开列表”请求 */
+let quickBlurredAt = 0
 let guideWindow: GuideWindow | null = null
 let trayMenuWindow: TrayMenuWindow | null = null
 let startupFlow: StartupFlow | null = null
@@ -307,6 +312,11 @@ if (!app.requestSingleInstanceLock()) {
     })
     quickWindow.window.on('move', () => listWindow?.reposition())
     quickWindow.window.on('resize', () => listWindow?.reposition())
+    // 点快捷面板以外的位置（焦点转移）时，历史/终端列表自动收起
+    quickWindow.window.on('blur', () => {
+      quickBlurredAt = Date.now()
+      dismissQuickLists()
+    })
 
     nativeTheme.on('updated', () => guideWindow?.syncTheme())
 
@@ -1027,6 +1037,28 @@ function registerIpcHandlers(): void {
   ipcMain.on('ds:list-terminal-toggle', (_event, id: unknown) => {
     if (typeof id === 'string') handleTerminalToggleFromList(id)
   })
+  ipcMain.on('ds:list-terminal-update', (_event, options: unknown) => {
+    if (!isTerminalListUpdateOptions(options)) return
+    if (listWindow?.currentKind !== 'terminal') return
+    listWindow.sendEvent({
+      type: 'terminal-update',
+      windows: options.windows,
+      error: options.error ?? null,
+      attachedIds: options.attachedIds,
+    })
+  })
+  ipcMain.handle('ds:create-terminal-snapshot', async (_event, terminalId: unknown) => {
+    if (typeof terminalId !== 'string') return
+    try {
+      const path = await createTerminalSnapshot(terminalId)
+      startTerminalSnapshotCapture(terminalId, path)
+    } catch (error) {
+      console.log(`[终端快照] 创建失败: ${String(error).slice(0, 200)}`)
+    }
+  })
+  ipcMain.on('ds:remove-terminal-snapshot', (_event, terminalId: unknown) => {
+    if (typeof terminalId === 'string') void removeTerminalSnapshot(terminalId)
+  })
   ipcMain.on('ds:list-key', (_event, key: unknown) => {
     if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'Enter') {
       listWindow?.sendEvent({ type: 'list-key', key })
@@ -1575,35 +1607,62 @@ async function streamAnswer(
  * 注意这里**没有**任何一步是"我们自己请求 DeepSeek"：
  * 真正的网络交互全由网页完成，我们只是在旁边操作它的界面。
  */
+/** 终端卡片添加时，后台把内容写进已创建的空 md 快照 */
+const terminalSnapshotCaptures = new Map<string, Promise<void>>()
+
+async function captureTerminalSnapshotContent(terminalId: string, path: string): Promise<void> {
+  const capture = await captureTerminalText(terminalId)
+  if (!capture.ok || !capture.content) return
+  const markdown = buildTerminalMarkdown(capture.content, {
+    truncated: capture.truncated === true,
+    capturedAt: new Date(),
+  })
+  await writeTerminalSnapshot(terminalId, path, markdown)
+}
+
+function startTerminalSnapshotCapture(terminalId: string, path: string): void {
+  const previous = terminalSnapshotCaptures.get(terminalId) ?? Promise.resolve()
+  let run: Promise<void>
+  run = previous
+    .catch(() => undefined)
+    .then(() => captureTerminalSnapshotContent(terminalId, path))
+    .catch((error) => {
+      console.log(`[终端快照] 预获取失败: ${String(error).slice(0, 200)}`)
+    })
+    .finally(() => {
+      if (terminalSnapshotCaptures.get(terminalId) === run) {
+        terminalSnapshotCaptures.delete(terminalId)
+      }
+    })
+  terminalSnapshotCaptures.set(terminalId, run)
+}
+
+async function ensureTerminalSnapshotPath(terminalId: string): Promise<string> {
+  const existing = getTerminalSnapshotPath(terminalId)
+  if (existing) return existing
+  return createTerminalSnapshot(terminalId)
+}
+
 /**
- * 发送时真正抓取 Terminal.app 内容，生成临时 md 附件。
- * 失败时返回带 error 的空结果，由调用方决定如何提示。
+ * 发送时使用卡片创建时就存在的 md 快照：
+ * - 先等添加卡片时的预获取结束；
+ * - 再尝试抓一遍最新内容，成功就覆盖同一个文件；
+ * - 失败（窗口已关闭、权限、空内容等）不改文件，继续发送快照内容；
+ * - 最后把快照注册成可上传附件。
  */
 async function createTerminalCaptureAttachment(
   windowId?: string,
 ): Promise<AttachmentPickResult> {
   const lang = currentLanguage()
-  if (!mainWindow) {
+  if (!mainWindow || !windowId) {
     return { attachments: [], rejected: [], error: translate(lang, 'quick.terminalFailed') }
   }
 
-  const capture = await captureTerminalText(windowId)
-  if (!capture.ok || !capture.content) {
-    const keys: Record<TerminalCaptureError, MessageKey> = {
-      unsupported: 'quick.terminalFailed',
-      'not-running': 'quick.terminalNotRunning',
-      'no-window': 'quick.terminalNoWindow',
-      'window-closed': 'quick.terminalWindowClosed',
-      permission: 'quick.terminalPermission',
-      empty: 'quick.terminalEmpty',
-      failed: 'quick.terminalFailed',
-    }
-    return {
-      attachments: [],
-      rejected: [],
-      error: translate(lang, keys[capture.error ?? 'failed']),
-    }
-  }
+  let path = await ensureTerminalSnapshotPath(windowId)
+  const pending = terminalSnapshotCaptures.get(windowId)
+  if (pending) await pending.catch(() => undefined)
+  // 等待期间卡片可能被移除/重新添加，用最新的快照路径
+  path = getTerminalSnapshotPath(windowId) ?? path
 
   const page = new DeepSeekPage(mainWindow.pageView)
   const accept = await page.readFileAccept()
@@ -1611,23 +1670,26 @@ async function createTerminalCaptureAttachment(
     return { attachments: [], rejected: [], error: translate(lang, 'quick.terminalFailed') }
   }
 
-  const capturedAt = new Date()
-  const markdown = buildTerminalMarkdown(capture.content, {
-    truncated: capture.truncated === true,
-    capturedAt,
-  })
+  try {
+    const capture = await captureTerminalText(windowId)
+    if (capture.ok && capture.content) {
+      const markdown = buildTerminalMarkdown(capture.content, {
+        truncated: capture.truncated === true,
+        capturedAt: new Date(),
+      })
+      const targetPath = getTerminalSnapshotPath(windowId) ?? path
+      await writeTerminalSnapshot(windowId, targetPath, markdown)
+    }
+  } catch (error) {
+    console.log(`[终端快照] 发送前刷新失败，使用已有文件: ${String(error).slice(0, 200)}`)
+  }
+
   const labels = {
     title: translate(lang, 'quick.attachTitle'),
     filter: translate(lang, 'quick.attachFilter'),
     button: translate(lang, 'quick.attachOpen'),
   }
-  const result = await createGeneratedTextAttachment(
-    terminalCaptureFileName(capturedAt),
-    markdown,
-    accept,
-    labels,
-  )
-
+  const result = await createAttachmentFromTerminalSnapshot(windowId, accept, labels)
   if (!result.attachments.length && result.rejected.some((item) => item.reason === 'format')) {
     return { ...result, error: translate(lang, 'quick.terminalFormatUnsupported') }
   }
@@ -1649,7 +1711,13 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
     const attachmentIds = [...requestedIds]
     const terminalAttachmentIds: string[] = []
     const terminalTargets = Array.isArray(payload.terminalTargets)
-      ? payload.terminalTargets.filter((id): id is string => typeof id === 'string')
+      ? payload.terminalTargets.filter(
+          (target): target is QuickTerminalTarget =>
+            !!target &&
+            typeof target === 'object' &&
+            typeof target.windowId === 'string' &&
+            typeof target.cardId === 'string',
+        )
       : []
     if (terminalTargets.length > TERMINAL_GENERATED_MAX_FILES) {
       throw new Error(
@@ -1663,8 +1731,8 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
      * 终端卡片点击时不抓内容；真正点发送后才按卡片对应的窗口抓取、
      * 生成 md、上传，等网页确认附件可用后再点发送。
      */
-    for (const targetId of terminalTargets) {
-      const terminal = await createTerminalCaptureAttachment(targetId)
+    for (const target of terminalTargets) {
+      const terminal = await createTerminalCaptureAttachment(target.windowId)
       const generated = terminal.attachments[0]
       if (!generated) {
         for (const id of terminalAttachmentIds) removePendingAttachment(id)
@@ -1672,6 +1740,13 @@ async function handleQuickSubmit(payload: QuickSubmitPayload): Promise<void> {
           terminal.error || translate(currentLanguage(), 'quick.terminalFailed'),
         )
       }
+      // 把真实附件 id 回传给快捷窗口，当前这条消息里的终端卡片才能点开预览
+      quick.sendEvent({
+        type: 'terminal-attachment-ready',
+        cardId: target.cardId,
+        terminalId: target.windowId,
+        attachment: generated,
+      })
       terminalAttachmentIds.push(generated.id)
       attachmentIds.push(generated.id)
     }
@@ -2140,7 +2215,45 @@ function isTerminalPanelOptions(value: unknown): value is TerminalPanelOptions {
     return false
   }
   if (!options.attachedIds.every((id) => typeof id === 'string')) return false
-  return options.error === undefined || options.error === null || typeof options.error === 'string'
+  if (
+    options.error !== undefined &&
+    options.error !== null &&
+    typeof options.error !== 'string'
+  ) {
+    return false
+  }
+  return options.loading === undefined || typeof options.loading === 'boolean'
+}
+
+function isTerminalListUpdateOptions(value: unknown): value is {
+  windows: Array<{ id: string; name: string }>
+  error?: string | null
+  attachedIds: string[]
+} {
+  if (!value || typeof value !== 'object') return false
+  const options = value as {
+    windows?: unknown
+    error?: unknown
+    attachedIds?: unknown
+  }
+  if (!Array.isArray(options.windows) || !Array.isArray(options.attachedIds)) return false
+  if (
+    !options.windows.every(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        typeof (item as { name?: unknown }).name === 'string',
+    )
+  ) {
+    return false
+  }
+  if (!options.attachedIds.every((id) => typeof id === 'string')) return false
+  return (
+    options.error === undefined ||
+    options.error === null ||
+    typeof options.error === 'string'
+  )
 }
 
 /** 打开 / 收起终端窗口列表：独立窗口显示，快捷窗口尺寸不变 */
@@ -2154,6 +2267,15 @@ function handleTerminalPanel(open: boolean, options?: TerminalPanelOptions): voi
     return
   }
   if (!options || !listWindow) return
+  // 快捷面板已经收起、或刚失焦时，迟到的“打开列表”请求直接忽略
+  if (!quick.window.isVisible()) return
+  if (
+    !listWindow.isOpen &&
+    !quick.window.isFocused() &&
+    Date.now() - quickBlurredAt < 250
+  ) {
+    return
+  }
 
   // 两个列表互斥：从历史切到终端时，只换列表窗口里的内容
   if (historyPanelOpen) {
@@ -2173,10 +2295,31 @@ function handleTerminalPanel(open: boolean, options?: TerminalPanelOptions): voi
       windows: options.windows,
       error: options.error ?? null,
       attachedIds: options.attachedIds,
+      loading: options.loading === true,
     },
   }
   listWindow.show('terminal', options.anchor, init)
   quick.sendEvent({ type: 'terminal-panel', open: true })
+}
+
+/** 焦点离开快捷窗口：历史/终端列表立即收起，快捷面板本身保留 */
+function dismissQuickLists(): void {
+  const kind = listWindow?.currentKind ?? null
+
+  listWindow?.hide()
+
+  if (kind === 'history' || historyPanelOpen) {
+    historyPanelOpen = false
+    historyRefreshInFlight = false
+    historyListEpoch += 1
+    quickWindow?.sendEvent({ type: 'history-panel', open: false })
+  }
+
+  /*
+   * 终端列表可能还在 40ms 的“等枚举”窗口里、尚未真正打开；
+   * 无条件通知一次关闭，可以同时取消那个待执行的加载计时器。
+   */
+  quickWindow?.sendEvent({ type: 'terminal-panel', open: false })
 }
 
 /** 列表里点了终端窗口的加/减：交给快捷窗口增删卡片，列表随即收起 */
