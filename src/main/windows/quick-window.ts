@@ -44,18 +44,15 @@ const ENABLE_TRANSITION_ANIMATION = false
 /** 用户手动缩放后，隔一小会儿再落盘 */
 const SIZE_SAVE_DELAY = 400
 
-/** 空态打开历史弹框时，窗口向上让出的高度（输入框 100 + 气泡主体 166 + 尾巴和间隙） */
-const HISTORY_WINDOW_HEIGHT = 230
+/**
+ * 移除最后一张附件卡片后：先把窗口透明度设为 0，
+ * 等渲染层缩回基础高度并完成布局，再恢复透明度。
+ * 不 hide/show，不丢焦点，也没有窗口移动的中间态。
+ */
+const COLLAPSE_SAFETY_TIMEOUT_MS = 300
 
 /** 智能搜索结果栏宽度：展开时窗口在内容宽度基础上加这么多 */
 const SEARCH_PANEL_WIDTH = 260
-
-/**
- * 关掉历史弹框后，窗口保持撑高状态一小会儿再还原。
- * 连续点「历史」时，第二次打开会落在这个窗口期内，不再反复
- * 缩放窗口 / 开关系统阴影 —— 浅色背景下那圈灰边就是闪烁的来源。
- */
-const HISTORY_CLOSE_GRACE_MS = 600
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max)
@@ -81,12 +78,10 @@ export class QuickWindow {
   private bottomY = 0
   private currentHeight = QUICK_WINDOW_MIN_HEIGHT
   private visible = false
+  /** 移除最后一张卡片后，等待渲染层重新布局的透明遮罩状态 */
+  private collapsePending = false
+  private collapseTimer: NodeJS.Timeout | null = null
   private mode: QuickMode = 'empty'
-  /** 空态打开了历史弹框：窗口临时向上让出空间 */
-  private historyOpen = false
-  private historyRestoreHeight = QUICK_WINDOW_MIN_HEIGHT
-  /** 关闭弹框后延迟还原窗口的定时器 */
-  private historyCloseTimer: NodeJS.Timeout | null = null
   /** 右侧栏是否展开：搜索结果和附件预览共用同一块 260px 宽度 */
   private searchPanelOpen = false
   private attachmentPanelOpen = false
@@ -189,8 +184,15 @@ export class QuickWindow {
      * ⌥Space 切换、Esc、顶栏关闭按钮。
      */
 
-    // 用户拖动/移动窗口后，底边位置变了，长高的基准也要跟着变
+    /*
+     * 只有用户手动拖动时才更新底边基准。
+     *
+     * 程序自己的 setBounds 也会触发 move 事件；如果这里无条件更新，
+     * 高度变化过程中拿到的中间 bounds 会污染 bottomY，后续长高/缩回
+     * 就会用错误的底边，表现为窗口先向上/下跳再回位。
+     */
     this.window.on('move', () => {
+      if (!this.dragOrigin) return
       const bounds = this.window.getBounds()
       this.bottomY = bounds.y + bounds.height
     })
@@ -213,6 +215,7 @@ export class QuickWindow {
   }
 
   show(): void {
+    this.cancelCollapse()
     this.applyResetRule()
     this.placeAtSavedPosition()
 
@@ -293,8 +296,53 @@ export class QuickWindow {
     this.send('ds:quick-shown')
   }
 
+  /**
+   * 移除最后一张附件卡片：先把窗口变透明，渲染层在透明期间完成
+   * 卡片移除和基础高度布局，完成后调用 finishTrayCollapse 恢复显示。
+   * 不 hide/show，不激活窗口，也不会有原生 resize 的可见中间态。
+   */
+  collapseAfterTrayRemoved(): void {
+    if (!this.visible || this.window.isDestroyed()) return
+
+    this.cancelCollapse()
+    this.collapsePending = true
+    this.window.setOpacity(0)
+    this.send('ds:quick-collapse-start')
+
+    // 渲染层异常时兜底，避免窗口一直透明
+    this.collapseTimer = setTimeout(() => this.finishTrayCollapse(), COLLAPSE_SAFETY_TIMEOUT_MS)
+  }
+
+  /** 渲染层已完成基础高度布局：恢复窗口显示并把焦点放回输入框 */
+  finishTrayCollapse(): void {
+    if (!this.collapsePending) return
+    this.collapsePending = false
+    this.cancelCollapseTimer()
+    if (this.window.isDestroyed()) return
+
+    this.window.setOpacity(1)
+    if (this.visible) {
+      this.window.focus()
+      this.send('ds:quick-focus')
+    }
+  }
+
+  private cancelCollapse(): void {
+    this.cancelCollapseTimer()
+    if (!this.collapsePending) return
+    this.collapsePending = false
+    if (!this.window.isDestroyed()) this.window.setOpacity(1)
+  }
+
+  private cancelCollapseTimer(): void {
+    if (!this.collapseTimer) return
+    clearTimeout(this.collapseTimer)
+    this.collapseTimer = null
+  }
+
   hide(): void {
     if (!this.visible) return
+    this.cancelCollapse()
 
     // 如果动画还没播完就被收起，直接跳到终态，
     // 否则会把中间尺寸当成「用户调过的大小」记下来
@@ -309,13 +357,6 @@ export class QuickWindow {
       }
       this.sendEvent({ type: 'mode-changed', mode: this.mode })
       this.sendEvent({ type: 'transition-done' })
-    }
-
-    // 历史弹框开着（或还在收起缓冲期）时被收起：直接把窗口还原，否则下次唤出还是高的
-    if (this.historyOpen) {
-      this.cancelHistoryCollapse()
-      this.collapseHistoryWindow()
-      this.sendEvent({ type: 'history-panel', open: false })
     }
 
     // 位置可能已经变了，下次展开重新记录反向动画的落点
@@ -337,10 +378,12 @@ export class QuickWindow {
     }
   }
 
-  /** 空态下输入折行时向上长高，夹在 100–200 之间 */
+  /**
+   * 空态下输入折行/附件托盘变化时向上长高，夹在 100–200 之间。
+   * 保持底边不动，只把顶边上移。
+   */
   applyHeight(height: number): void {
-    // 历史弹框开着的时候窗口是临时撑高的，别让输入框的自动高度把它收回去
-    if (this.mode !== 'empty' || this.historyOpen) return
+    if (this.mode !== 'empty') return
 
     const next = clamp(Math.round(height), QUICK_WINDOW_MIN_HEIGHT, QUICK_WINDOW_MAX_HEIGHT)
     if (next === this.currentHeight) return
@@ -352,81 +395,6 @@ export class QuickWindow {
       width: QUICK_WINDOW_WIDTH,
       height: next,
     })
-  }
-
-  /**
-   * 打开 / 收起历史弹框。
-   *
-   * 空态只有 400×100，放不下列表，所以窗口临时向上让出空间（底边不动）。
-   * 有内容态本来就是 420×500，直接浮在消息区上，不动窗口。
-   */
-  openHistoryPanel(): void {
-    // 在收起缓冲期内重新打开：窗口还是撑高状态，直接复用，不重新缩放/开关阴影
-    this.cancelHistoryCollapse()
-
-    if (this.mode === 'empty' && !this.historyOpen) {
-      this.historyOpen = true
-      this.historyRestoreHeight = this.currentHeight
-
-      const bounds = this.window.getBounds()
-      const bottom = bounds.y + bounds.height
-      const area = screen.getDisplayNearestPoint({
-        x: Math.round(bounds.x + bounds.width / 2),
-        y: Math.round(bounds.y + bounds.height / 2),
-      }).workArea
-      const maxHeight = bottom - area.y - EDGE_MARGIN
-      const height = clamp(HISTORY_WINDOW_HEIGHT, QUICK_WINDOW_MIN_HEIGHT + 10, Math.max(QUICK_WINDOW_MIN_HEIGHT, maxHeight))
-
-      // 关掉系统窗口阴影：撑高后窗口是一块很大的透明矩形，
-      // 系统阴影会在弹框外侧留下一圈灰边（透明区域也有阴影轮廓）。
-      this.window.setHasShadow(false)
-
-      this.window.setBounds({
-        x: bounds.x,
-        y: bottom - height,
-        width: bounds.width,
-        height,
-      })
-    }
-    this.sendEvent({ type: 'history-panel', open: true })
-  }
-
-  closeHistoryPanel(): void {
-    if (this.historyOpen && this.mode === 'empty') {
-      /*
-       * 只先关界面，窗口延迟一小会儿再缩回去。
-       * 连续点「历史」时，第二次打开会取消这个定时器，
-       * 窗口不用反复从 230 缩回 100、再涨回 230，也不会反复开关系统阴影。
-       */
-      this.cancelHistoryCollapse()
-      this.historyCloseTimer = setTimeout(() => {
-        this.historyCloseTimer = null
-        this.collapseHistoryWindow()
-      }, HISTORY_CLOSE_GRACE_MS)
-    }
-    this.sendEvent({ type: 'history-panel', open: false })
-  }
-
-  /** 把撑高的空态窗口缩回原高度（先缩放，再恢复系统阴影） */
-  private collapseHistoryWindow(): void {
-    if (!this.historyOpen) return
-    this.historyOpen = false
-
-    const bounds = this.window.getBounds()
-    this.window.setBounds({
-      x: bounds.x,
-      y: bounds.y + bounds.height - this.historyRestoreHeight,
-      width: QUICK_WINDOW_WIDTH,
-      height: this.historyRestoreHeight,
-    })
-    // 顺序很重要：在撑高的透明窗口上打开阴影，会先闪一圈灰色轮廓
-    this.window.setHasShadow(true)
-  }
-
-  private cancelHistoryCollapse(): void {
-    if (!this.historyCloseTimer) return
-    clearTimeout(this.historyCloseTimer)
-    this.historyCloseTimer = null
   }
 
   // ── 手动拖动窗口 ──────────────────────────────────────────
@@ -461,6 +429,9 @@ export class QuickWindow {
   endDrag(): void {
     if (!this.dragOrigin) return
     this.dragOrigin = null
+    // move 事件可能在拖拽结束后才到；这里以最终 bounds 显式收口
+    const bounds = this.window.getBounds()
+    this.bottomY = bounds.y + bounds.height
     this.persistBounds()
   }
 
@@ -537,16 +508,9 @@ export class QuickWindow {
   setMode(mode: QuickMode): void {
     if (mode === this.mode) return
 
+    this.cancelCollapse()
     const previous = this.mode
     this.mode = mode
-
-    // 切形态时历史弹框不能留着：空态撑高的窗口要交还给新的布局
-    this.cancelHistoryCollapse()
-    if (this.historyOpen) {
-      this.historyOpen = false
-      this.window.setHasShadow(true)
-      this.sendEvent({ type: 'history-panel', open: false })
-    }
 
     if (mode === 'content') {
       if (previous === 'empty') {

@@ -3,10 +3,14 @@ import type { Language } from '../shared/i18n'
 import type {
   DsApi,
   GuideStep,
+  HistoryPanelOptions,
   QuickEditSubmitPayload,
   QuickEvent,
+  QuickListAnchor,
+  QuickListEvent,
   QuickMode,
   QuickSubmitPayload,
+  TerminalPanelOptions,
   ThemeSetting,
   TrayAction,
 } from '../shared/types'
@@ -32,6 +36,11 @@ const api: DsApi = {
   setTheme: (theme: ThemeSetting) => ipcRenderer.invoke('ds:set-theme', theme),
 
   hideQuickWindow: () => ipcRenderer.send('ds:quick-hide'),
+  collapseQuickWindow: () => ipcRenderer.send('ds:quick-collapse'),
+  finishQuickCollapse: () => ipcRenderer.send('ds:quick-collapse-ready'),
+  onQuickCollapseStart: (callback: () => void) => {
+    ipcRenderer.on('ds:quick-collapse-start', () => callback())
+  },
   resizeQuickWindow: (height) => ipcRenderer.send('ds:quick-resize', height),
   submitQuickMessage: (payload: QuickSubmitPayload) => ipcRenderer.send('ds:quick-submit', payload),
   regenerateLatestAnswer: () => ipcRenderer.send('ds:quick-regenerate'),
@@ -44,9 +53,30 @@ const api: DsApi = {
     ipcRenderer.invoke('ds:remove-edit-attachment', id, index),
   stopQuickGeneration: () => ipcRenderer.send('ds:quick-stop'),
   continueQuickGeneration: () => ipcRenderer.send('ds:quick-continue'),
-  toggleQuickHistory: (open: boolean) => ipcRenderer.send('ds:quick-history-toggle', open),
-  loadMoreQuickHistory: () => ipcRenderer.send('ds:quick-history-more'),
-  selectQuickHistory: (id: string) => ipcRenderer.send('ds:quick-history-select', id),
+  toggleQuickHistory: (open: boolean, options?: HistoryPanelOptions) =>
+    ipcRenderer.send('ds:quick-history-toggle', open, options),
+  listTerminalWindows: () => ipcRenderer.invoke('ds:list-terminals'),
+  toggleQuickTerminalPanel: (open: boolean, options?: TerminalPanelOptions) =>
+    ipcRenderer.send('ds:quick-terminal-panel', open, options),
+  updateQuickListAnchor: (anchor: QuickListAnchor) =>
+    ipcRenderer.send('ds:quick-list-anchor', anchor),
+
+  reportQuickListHeight: (panelHeight: number) =>
+    ipcRenderer.send('ds:list-height', panelHeight),
+  selectQuickListHistory: (id: string) => ipcRenderer.send('ds:list-history-select', id),
+  loadMoreQuickListHistory: () => ipcRenderer.send('ds:list-history-more'),
+  toggleQuickListTerminal: (id: string) => ipcRenderer.send('ds:list-terminal-toggle', id),
+  updateQuickTerminalList: (options) => ipcRenderer.send('ds:list-terminal-update', options),
+  createTerminalSnapshot: (terminalId: string, displayName: string) =>
+    ipcRenderer.invoke('ds:create-terminal-snapshot', terminalId, displayName),
+  removeTerminalSnapshot: (terminalId: string) =>
+    ipcRenderer.send('ds:remove-terminal-snapshot', terminalId),
+  sendQuickListKey: (key: 'ArrowUp' | 'ArrowDown' | 'Enter') =>
+    ipcRenderer.send('ds:list-key', key),
+  onQuickListEvent: (callback: (event: QuickListEvent) => void) => {
+    ipcRenderer.on('ds:list-event', (_sender, event: QuickListEvent) => callback(event))
+  },
+
   loadOlderQuickHistory: () => ipcRenderer.send('ds:quick-history-older'),
   setQuickMode: (mode: QuickMode) => ipcRenderer.send('ds:quick-mode', mode),
   setSearchPanel: (open: boolean) => ipcRenderer.send('ds:quick-search-panel', open),

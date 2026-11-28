@@ -47,3 +47,23 @@ export const QUICK_TOPBAR_HIDE_DELAY = 1000
  * 根本注册不上（被 Spotlight 独占），所以一切以设计稿为准。
  */
 export const DEFAULT_QUICK_HOTKEY = 'Alt+Space'
+
+// ── Terminal 内容获取 ──────────────────────────────────────────
+
+/**
+ * 每个 Terminal 标签页最多抓取的字符数（取最后 N 个字符）。
+ * 调整这个值即可改变终端附件上限；AppleScript 侧会按它自动扩大/缩小截取范围。
+ *
+ * 注意：AppleScript 侧会返回约 4×N 个字符。UTF-8 最坏 4 字节/字符，
+ * 为不超过 osascript 的 2MB stdout 上限，N 建议不要超过约 13 万。
+ */
+export const TERMINAL_CAPTURE_MAX_CHARS = 20_000
+
+/** 应用生成的终端 md 临时文件最多同时存在多少个 */
+export const TERMINAL_GENERATED_MAX_FILES = 50
+
+/**
+ * 终端附件文件名前缀。
+ * 历史附件没有本地的 terminal 标记，只能靠文件名识别出这是终端 md。
+ */
+export const TERMINAL_ATTACHMENT_MARKER = 'DSS_APP_TERMINAL__'

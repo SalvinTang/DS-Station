@@ -10,6 +10,8 @@
  * 这里只做同一套分类，保证已发送消息里的预览入口和网页一致。
  */
 
+import { TERMINAL_ATTACHMENT_MARKER } from './constants'
+
 export type AttachmentKind = 'image' | 'pdf' | 'text' | 'file'
 
 /** 与网页端 dH 保持一致；部分格式网页可能转码后预览 */
@@ -68,4 +70,23 @@ export function acceptExtensions(accept: string): string[] {
     out.push(item)
   }
   return out
+}
+
+/** 通过文件名判断历史附件是否由本应用生成的终端 md */
+export function isTerminalAttachmentName(name: string): boolean {
+  const lower = name.toLowerCase()
+  if (!lower.endsWith('.md')) return false
+  return name.startsWith(TERMINAL_ATTACHMENT_MARKER)
+}
+
+/**
+ * 从终端 md 文件名中取回上传时的显示名称。
+ * 格式：DSS_APP_TERMINAL__<名称>__YYYYMMDD-HHmmss-xxxx.md
+ */
+export function terminalDisplayNameFromFileName(name: string): string | null {
+  if (!isTerminalAttachmentName(name)) return null
+  const match = name.match(
+    /^DSS_APP_TERMINAL__(.+)__\d{8}-\d{6}-[0-9a-f]{4}\.md$/i,
+  )
+  return match?.[1]?.trim() || null
 }
