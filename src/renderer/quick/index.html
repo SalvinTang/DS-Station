@@ -65,12 +65,6 @@
         <div class="thinking"><i></i><i></i><i></i></div>
       </div>
 
-      <!-- ── 历史对话弹框：浮在输入框上方 ── -->
-      <div class="history-panel" id="historyPanel" hidden>
-        <div class="history-list" id="historyList"></div>
-        <div class="history-empty" id="historyEmpty">无历史对话</div>
-      </div>
-
       <!-- ── 输入区：空态时它就是整个外框 ── -->
       <div class="composer">
         <div class="attachment-tray" id="attachmentTray" hidden></div>
@@ -128,21 +122,19 @@
             <span id="deepThinkLabel" class="tool-label">深度</span>
           </button>
 
-          <button id="smartSearch" class="tool-btn" type="button" aria-pressed="false"
-                  title="智能搜索" aria-label="智能搜索">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-              <circle cx="8" cy="8" r="6.84" stroke="currentColor" stroke-width="1.4" />
-              <path d="M1.64 8h12.72" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          <button id="appApply" class="tool-btn" type="button" aria-pressed="false"
+                  title="应用" aria-label="应用">
+            <svg viewBox="0 0 1024 1024" width="14" height="14" aria-hidden="true">
               <path
-                d="M8 14.849c1.598 0 2.894-3.066 2.894-6.849S9.598 1.151 8 1.151"
-                stroke="currentColor" stroke-width="1.4" stroke-linecap="round"
+                d="M544 552.32v247.68a32 32 0 0 1-32 32 31.36 31.36 0 0 1-32-32V552.32L256 423.04a32 32 0 0 1-11.52-43.52 31.36 31.36 0 0 1 43.52-11.52l224 128 222.08-128a31.36 31.36 0 0 1 43.52 11.52 32 32 0 0 1-11.52 43.52l-222.08 128z"
+                fill="currentColor"
               />
               <path
-                d="M8 14.849c-1.599 0-2.895-3.066-2.895-6.849S6.401 1.151 8 1.151"
-                stroke="currentColor" stroke-width="1.4" stroke-linecap="round"
+                d="M64 256v512l448 256 448-256V256L512 0z m832 480L512 960l-384-224v-448L512 64l384 224z"
+                fill="currentColor"
               />
             </svg>
-            <span id="smartSearchLabel" class="tool-label">搜索</span>
+            <span id="appApplyLabel" class="tool-label">应用</span>
           </button>
 
           <button id="history" class="tool-btn" type="button" aria-pressed="false"

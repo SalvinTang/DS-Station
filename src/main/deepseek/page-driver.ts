@@ -966,9 +966,21 @@ export class DeepSeekPage {
   ): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     let last = ''
+    let lastShape = -1
     let lastChangedAt = Date.now()
     let lastPushAt = 0
+    let lastPushed = ''
+    let lastPushedHtml = ''
     let sawAnything = false
+
+    /** 网页有时最后才把纯文本重排成 Markdown DOM；用结构标签数量判断有没有换过排版 */
+    const shapeOf = (value: string): number =>
+      (value.match(/<(p|h[1-6]|ul|ol|li|pre|table|blockquote|tr|th|td|strong|b|em|i|code|a)\b/gi) ?? [])
+        .length
+
+    /** 纯文本里还留着 Markdown 记号，说明网页这边还没完成排版 */
+    const looksUnrendered = (value: string): boolean =>
+      /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s)|\*\*[^*\n]+\*\*|`[^`\n]+`/.test(value)
 
     while (Date.now() < deadline) {
       // 用户点了停止：立刻退出，不再推增量
@@ -977,10 +989,14 @@ export class DeepSeekPage {
       const current = rich?.text ?? ''
       const html = rich?.html ?? ''
       const now = Date.now()
-      const changed = current !== last
+      const shape = shapeOf(html)
+      // 正文文字和 HTML 排版任意一个变化都要重新计时：
+      // 只盯 text 会在网页还没完成最后一次 Markdown 重排时就收尾。
+      const changed = current !== last || shape !== lastShape
 
       if (changed) {
         last = current
+        lastShape = shape
         lastChangedAt = now
       }
 
@@ -988,11 +1004,36 @@ export class DeepSeekPage {
       if (current && now - lastPushAt >= 300) {
         sawAnything = true
         lastPushAt = now
+        lastPushed = current
+        lastPushedHtml = html
         onUpdate(current, html)
       }
 
       if (sawAnything && now - lastChangedAt > ANSWER_SETTLE_MS) {
-        // 内容超过 1.2 秒没再变，认为这一轮说完了
+        /*
+         * 纯文本形态再多等一小会儿，给网页最后一次 Markdown 重排留时间。
+         * 最多等 600ms；只对「没有任何块级标签」或「还留着 Markdown 记号」
+         * 的情况生效，正常回答不会多等。
+         */
+        if (shapeOf(html) === 0 || looksUnrendered(current)) {
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            await delay(200)
+            const probe = await this.lastAnswerRich(currentTurn)
+            if (probe?.html && (shapeOf(probe.html) > 0 || probe.html !== html)) break
+          }
+        }
+
+        // 收尾再读一次，把最后重排出来的 HTML 补推给快捷窗口
+        const finalRich = await this.lastAnswerRich(currentTurn)
+        const finalText = finalRich?.text ?? current
+        const finalHtml = finalRich?.html ?? ''
+        if (
+          finalText &&
+          finalHtml &&
+          (finalText !== lastPushed || finalHtml !== lastPushedHtml)
+        ) {
+          onUpdate(finalText, finalHtml)
+        }
         return true
       }
 

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'self'"
+    />
+    <title>列表</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="list-panel" id="panel">
+      <div class="history-view" id="historyView" hidden>
+        <div class="history-list" id="historyList"></div>
+        <div class="history-empty" id="historyEmpty">无历史对话</div>
+      </div>
+
+      <div class="terminal-view" id="terminalView" hidden>
+        <div class="terminal-panel-head">
+          <span class="terminal-head-icon" id="terminalHeadIcon" aria-hidden="true"></span>
+          <span id="terminalPanelTitle">终端</span>
+        </div>
+        <div class="terminal-list" id="terminalList"></div>
+        <div class="terminal-empty" id="terminalEmpty" hidden>未发现终端窗口</div>
+      </div>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

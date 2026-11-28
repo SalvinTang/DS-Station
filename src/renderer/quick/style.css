@@ -2,7 +2,7 @@
  * 快捷窗口。数值取自 Design/设计稿/快捷窗口UI调整.html + 优化内容展示.html：
  *   空态外框 400×100，圆角 20；深色 #2C2C2E / 描边 #4E5151，浅色 #FFFFFF / 描边 #797979
  *   有内容态外框 420 宽，圆角 30，底色 #151517，描边 #797979
- *   输入框内容：左 13 / 上 16，文字 16px / 行高 22px，占位符 #999999
+ *   输入框内容：左 13 / 上 12，文字 16px / 行高 22px，占位符 #999999
  *   功能按钮：高 26 的胶囊，图标 14，文字 12px
  *   发送按钮：30×30 圆形，图标 12，可点 #3964FE / 悬停 #5686FE
  *   顶栏 高 40，圆角 29（与外框内缘对齐），底色 #232328，移出 1 秒消失
@@ -29,6 +29,7 @@
   /* 功能按钮（深度 / 搜索 / 历史）：未激活 / 已激活 */
   --tool-bg: #ffffff;
   --tool-border: #e6e6e6;
+  --terminal-card-border: #e4e5e9;
   --tool-fg: #0f1115;
   --tool-icon: #0f1115;
   --tool-bg-active: #e8f0fe;
@@ -105,6 +106,7 @@
 
     --tool-bg: #2c2c2e;
     --tool-border: #797979;
+    --terminal-card-border: #464647;
     --tool-fg: #f9fafb;
     --tool-icon: #f9fafb;
     --tool-bg-active: #34415b;
@@ -894,9 +896,13 @@ body {
   pointer-events: auto;
 }
 
-/* 回答生成期间，最新的一条用户消息不显示编辑和复制 */
+/*
+ * 回答生成期间，最新的一条用户消息不显示编辑和复制。
+ * 保留这一行的高度（不用 display:none），否则回答结束时操作行重新出现，
+ * 会把下方的 AI 回答整体向下推约 20px。
+ */
 .msg-group-user.is-answering .msg-actions {
-  display: none;
+  visibility: hidden;
 }
 
 /* 只有最新一条用户消息显示编辑入口 */
@@ -1390,14 +1396,14 @@ body {
 /* ── 输入区 ─────────────────────────────────────────────── */
 
 /*
- * 内边距按设计稿反推：外框 1px 描边 + 这些值 = 上 16 / 左 13 / 右 11 / 下 8。
+ * 内边距按设计稿反推：外框 1px 描边 + 这些值 = 上 12 / 左 13 / 右 11 / 下 8。
  * 输入框文字 28 高、工具栏 36 高；底部一行胶囊 26、发送按钮 30，正好落在设计位置。
  */
 .composer {
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 15px 10px 7px 12px;
+  padding: 11px 10px 7px 12px;
   /* 展开动画期间先藏起来，动画结束再淡入 */
   transition: opacity 0.22s ease;
 }
@@ -1405,9 +1411,26 @@ body {
 /* 空态：整个窗口就是输入框，描边和圆角由输入框自己画 */
 .app[data-mode='empty'] .composer {
   flex: 1;
+  /*
+   * 底部对齐：附件托盘/提示条把窗口向上撑高时，输入框和工具栏的屏幕位置
+   * 保持不动，只有托盘从上方展开。若用默认 flex-start，长高过程中输入框
+   * 会跟着窗口顶部移动，看起来就是面板抖一下。
+   */
+  justify-content: flex-end;
+  /* 窗口还没长高时允许内容向上溢出（被窗口裁掉），不要撑着 composer 变高 */
+  min-height: 0;
   border: 1px solid var(--empty-border);
   border-radius: 20px;
   background: var(--frame-empty);
+}
+
+/*
+ * 空态 100px 最小高度比内容多出 12px。原来靠 toolbar 的 margin-top:auto
+ * 吸收；改成固定 12px 后，窗口长高过程中这段空隙不会被压缩，输入框不会
+ * 先下沉再回弹。
+ */
+.app[data-mode='empty'] .toolbar {
+  margin-top: 12px;
 }
 
 /* 有内容态：输入框是浮在外框里的圆角块，四周各留 10px */
@@ -1418,17 +1441,6 @@ body {
   border: 1px solid var(--composer-border);
   border-radius: 20px;
   background: var(--composer-bg);
-}
-
-/*
- * 空态打开历史弹框：窗口临时向上让出空间。
- * 此时外框整体透明，输入框自己画成一块 400×100 的圆角面板，
- * 历史弹框浮在它上方 —— 和设计稿「输入框 + 上方弹框」的效果一致。
- */
-.app[data-mode='empty'].history-open .composer {
-  flex: none;
-  height: 100px;
-  margin-top: auto;
 }
 
 /* 历史消息按需加载时，顶部居中的三点等待 */
@@ -1463,124 +1475,6 @@ body {
   35% {
     opacity: 1;
   }
-}
-
-/* ── 历史对话弹框 ─────────────────────────────────────────── */
-
-.history-panel {
-  position: absolute;
-  left: 10px;
-  /* 具体位置由 main.ts 根据「历史」按钮计算，这里给个兜底 */
-  bottom: 53px;
-  z-index: 9;
-
-  width: 206px;
-  max-height: 166px;
-  display: flex;
-  flex-direction: column;
-
-  border: 1px solid var(--history-border);
-  border-radius: 10px;
-  background: var(--history-bg);
-  box-shadow: var(--shadow-popover);
-
-  opacity: 0;
-  transform: translateY(4px);
-  pointer-events: none;
-  transition: opacity 0.14s ease, transform 0.14s ease;
-}
-
-/*
- * 指向「历史」胶囊的小尾巴。
- * 用两个纯三角形拼出 1px 描边：外层是描边色，内层是气泡底色。
- * 底边与气泡底边齐平，不会伸进内容区遮挡文字。
- */
-.history-panel::before,
-.history-panel::after {
-  content: '';
-  position: absolute;
-  top: 100%;
-  width: 0;
-  height: 0;
-  border-style: solid;
-  border-color: transparent;
-  pointer-events: none;
-}
-
-.history-panel::before {
-  left: calc(var(--tail-x, 96px) - 1px);
-  border-width: 13px 8px 0 8px;
-  border-top-color: var(--history-border);
-}
-
-.history-panel::after {
-  left: var(--tail-x, 96px);
-  border-width: 12px 7px 0 7px;
-  border-top-color: var(--history-bg);
-}
-
-.history-panel[hidden] {
-  display: none;
-}
-
-.history-panel.open {
-  opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
-}
-
-.history-list {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-radius: 9px;
-}
-
-/* 等数据回来之前先撑住高度，避免弹框先缩成一条再长开 */
-.history-panel.loading .history-list {
-  min-height: 120px;
-}
-
-.history-item {
-  display: block;
-  width: 100%;
-  height: 30px;
-  padding: 0 10px;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  line-height: 30px;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-.history-item:hover {
-  background: var(--hover-bg);
-}
-
-.history-item.selected {
-  background: var(--user-bubble);
-  color: var(--user-bubble-fg);
-}
-
-.history-empty {
-  display: none;
-  padding: 24px 0;
-  text-align: center;
-  font-size: 12px;
-  color: var(--placeholder);
-}
-
-.history-panel.empty .history-list {
-  display: none;
-}
-
-.history-panel.empty .history-empty {
-  display: block;
 }
 
 /*
@@ -1645,6 +1539,12 @@ body {
 .scroll-btn.show {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* 滚动到底部按钮跟顶部工具栏一起出现/消失 */
+.topbar:not(.show) ~ .composer .scroll-btn {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .app[data-mode='empty'] .scroll-btn {
@@ -1781,6 +1681,11 @@ body {
   transition: color 0.14s ease;
 }
 
+#appApply svg {
+  width: 16px;
+  height: 16px;
+}
+
 .tool-label {
   font-size: 12px;
   line-height: 16px;
@@ -1788,6 +1693,15 @@ body {
 
 .tool-btn:hover {
   background: var(--hover-bg);
+}
+
+.tool-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.tool-btn:disabled:hover {
+  background: var(--tool-bg);
 }
 
 /* 设计稿：白色是关闭状态，蓝色是开启状态 */
@@ -1849,6 +1763,7 @@ body {
 /* ── 智能搜索：顶部入口 / 底部胶囊 / 右侧结果栏 ─────────────── */
 
 .shell {
+  position: relative;
   display: flex;
   width: 100%;
   height: 100%;
@@ -1875,6 +1790,23 @@ body {
    * 会左右轻微跳动。
    */
   border-right-color: transparent;
+}
+
+/*
+ * 右侧栏展开时，app 的右描边被设为透明，避免宽度跳动。
+ * 顶栏高度这一段用顶栏底色补上，否则顶栏右边和分隔线之间会露出 1px 空隙。
+ */
+.shell.search-open::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  /* 右侧栏宽 260，app 的 1px 透明右边框紧贴在它左侧 */
+  left: calc(100% - 260px - 1px);
+  width: 1px;
+  height: 41px;
+  background: var(--topbar-bg);
+  pointer-events: none;
+  z-index: 11;
 }
 
 .search-panel {
@@ -2074,6 +2006,10 @@ body {
    */
   margin: 0 0 10px -4px;
   padding: 3px 4px;
+  /* 固定高度、不换行：补到最终搜索结果时只改内容，不再改变纵向布局 */
+  height: 24px;
+  white-space: nowrap;
+  overflow: hidden;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -2169,6 +2105,7 @@ body {
 /* ── 上传附件 ───────────────────────────────────────────────── */
 
 .attachment-tray {
+  flex: none;
   display: flex;
   gap: 8px;
   align-items: stretch;
@@ -2212,6 +2149,27 @@ body {
 
 .attach-card.is-error {
   border-color: #f25a5a;
+}
+
+/* 终端卡片：168×56、圆角 10，只展示窗口名和 Terminal */
+.attach-card.is-terminal {
+  width: 168px;
+  border-color: var(--terminal-card-border);
+  border-radius: 10px;
+}
+
+.attach-card.is-terminal .attach-file-icon svg {
+  width: 26px;
+  height: 26px;
+}
+
+.attach-card.is-terminal .attach-name {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.attach-card.is-terminal .attach-meta {
+  color: var(--muted);
 }
 
 .attach-card.is-retryable {
@@ -2388,6 +2346,15 @@ body {
   border-color: var(--tool-border-active);
 }
 
+.msg-attachment.is-terminal {
+  border-color: var(--terminal-card-border);
+  border-radius: 10px;
+}
+
+.msg-attachment.is-terminal .attach-meta {
+  color: var(--muted);
+}
+
 .msg-attachment .attach-file-icon {
   width: 20px;
   height: 20px;
@@ -2475,6 +2442,7 @@ body {
 }
 
 .attachment-notice {
+  flex: none;
   margin: -2px 1px 7px;
   padding: 6px 8px;
   border: 1px solid rgba(242, 90, 90, 0.35);

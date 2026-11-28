@@ -56,6 +56,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           quick: resolve(__dirname, 'src/renderer/quick/index.html'),
+          list: resolve(__dirname, 'src/renderer/list/index.html'),
           settings: resolve(__dirname, 'src/renderer/settings/index.html'),
           guide: resolve(__dirname, 'src/renderer/guide/index.html'),
           trayMenu: resolve(__dirname, 'src/renderer/tray-menu/index.html'),
