@@ -49,7 +49,12 @@ import {
   registerHistoryAttachments,
 } from './attachments'
 import { writeDomReport } from './deepseek/inspector'
-import { DeepSeekPage, delay, type StreamToken } from './deepseek/page-driver'
+import {
+  ANSWER_MAX_STREAM_MS,
+  DeepSeekPage,
+  delay,
+  type StreamToken,
+} from './deepseek/page-driver'
 import { buildAppMenu } from './menu'
 import { getDeepseekSession } from './session'
 import { currentLanguage, load, messages, save } from './settings'
@@ -1557,7 +1562,7 @@ async function streamAnswer(
     (text, html) => {
       quick.sendEvent({ type: 'answer-update', text, html })
     },
-    120000,
+    ANSWER_MAX_STREAM_MS,
     token,
     options.currentTurn === true,
   )
@@ -2186,7 +2191,7 @@ async function handleContinueGeneration(): Promise<void> {
       (text, html) => {
         quick.sendEvent({ type: 'answer-update', text, html })
       },
-      120000,
+      ANSWER_MAX_STREAM_MS,
       token,
     )
 
