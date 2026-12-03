@@ -46,8 +46,14 @@ export interface StreamToken {
 /** 轮询间隔：够流畅，也不会给页面太大压力 */
 export const POLL_INTERVAL = 150
 
-/** 回答停止变化多久算「说完了」 */
+/** 回答停止变化多久算「可能说完了」——还会再用网页的生成状态确认 */
 export const ANSWER_SETTLE_MS = 1200
+
+/** 网页结束后，等最终 Markdown 重排稳定的时间 */
+export const ANSWER_FINAL_SETTLE_MS = 2500
+
+/** 单条回答读取的绝对上限；正常结束由网页生成状态判断，不靠这个值截断 */
+export const ANSWER_MAX_STREAM_MS = 15 * 60_000
 
 export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -952,15 +958,20 @@ export class DeepSeekPage {
   }
 
   /**
-   * 盯住最后一条回答，每变一次就回调一次，直到它稳定下来。
+   * 盯住最后一条回答，每变一次就回调一次，直到网页真正生成结束。
    * 返回是否成功拿到过内容。
+   *
+   * 结束判定不能只看「多久没变化」：搜索、重排、长代码块都会造成停顿。
+   * 静默超过 ANSWER_SETTLE_MS 后先问网页 isGenerating()；还在生成就继续等，
+   * 只有网页确认结束，再等最终 Markdown 重排稳定后收尾。
+   * timeoutMs 是异常保护上限，不是正常的回答截止时间。
    *
    * 回调同时带 text 和 html：text 用于兜底和复制，html 用于 Markdown 渲染。
    * HTML 每 300ms 最多推一次，避免每 150ms 重排一次气泡。
    */
   async streamLastAnswer(
     onUpdate: (text: string, html: string) => void,
-    timeoutMs = 120000,
+    timeoutMs = ANSWER_MAX_STREAM_MS,
     token?: StreamToken,
     currentTurn = false,
   ): Promise<boolean> {
@@ -977,10 +988,6 @@ export class DeepSeekPage {
     const shapeOf = (value: string): number =>
       (value.match(/<(p|h[1-6]|ul|ol|li|pre|table|blockquote|tr|th|td|strong|b|em|i|code|a)\b/gi) ?? [])
         .length
-
-    /** 纯文本里还留着 Markdown 记号，说明网页这边还没完成排版 */
-    const looksUnrendered = (value: string): boolean =>
-      /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s)|\*\*[^*\n]+\*\*|`[^`\n]+`/.test(value)
 
     while (Date.now() < deadline) {
       // 用户点了停止：立刻退出，不再推增量
@@ -1011,22 +1018,47 @@ export class DeepSeekPage {
 
       if (sawAnything && now - lastChangedAt > ANSWER_SETTLE_MS) {
         /*
-         * 纯文本形态再多等一小会儿，给网页最后一次 Markdown 重排留时间。
-         * 最多等 600ms；只对「没有任何块级标签」或「还留着 Markdown 记号」
-         * 的情况生效，正常回答不会多等。
+         * 静默可能只是网页在一次搜索、重排或长代码块渲染中停顿。
+         * 先看网页自己的生成状态：还在生成就继续等，不能把停顿当结束。
+         * 也不能再用固定的 120 秒作为正常收尾 —— 长回答会被硬截断。
          */
-        if (shapeOf(html) === 0 || looksUnrendered(current)) {
-          for (let attempt = 0; attempt < 3; attempt += 1) {
-            await delay(200)
-            const probe = await this.lastAnswerRich(currentTurn)
-            if (probe?.html && (shapeOf(probe.html) > 0 || probe.html !== html)) break
+        const generating = await this.isGenerating()
+        if (generating) {
+          lastChangedAt = Date.now()
+          await delay(POLL_INTERVAL)
+          continue
+        }
+
+        /*
+         * 网页已经结束，但最后一次 Markdown 重排可能还没完成。
+         * 等内容稳定一小段时间，再做最终读取，避免读到中间态或旧分支。
+         */
+        // 从最后一次观察到变化算起，不要把这之前的静默时间丢掉
+        let stableSince = lastChangedAt
+        let probeText = current
+        let probeHtml = html
+        while (Date.now() - stableSince < ANSWER_FINAL_SETTLE_MS && Date.now() < deadline) {
+          if (token?.cancelled) return sawAnything
+          await delay(200)
+          const probe = await this.lastAnswerRich(currentTurn)
+          const nextText = probe?.text ?? ''
+          const nextHtml = probe?.html ?? ''
+          if (nextText !== probeText || nextHtml !== probeHtml) {
+            probeText = nextText
+            probeHtml = nextHtml
+            stableSince = Date.now()
+            if (nextText) {
+              lastPushed = nextText
+              lastPushedHtml = nextHtml
+              onUpdate(nextText, nextHtml)
+            }
           }
         }
 
         // 收尾再读一次，把最后重排出来的 HTML 补推给快捷窗口
         const finalRich = await this.lastAnswerRich(currentTurn)
-        const finalText = finalRich?.text ?? current
-        const finalHtml = finalRich?.html ?? ''
+        const finalText = finalRich?.text ?? probeText
+        const finalHtml = finalRich?.html ?? probeHtml
         if (
           finalText &&
           finalHtml &&
@@ -1040,6 +1072,9 @@ export class DeepSeekPage {
       await delay(POLL_INTERVAL)
     }
 
+    if (sawAnything) {
+      console.warn('[DeepSeek] 回答读取到达绝对上限，可能未完整收尾')
+    }
     return sawAnything
   }
 
