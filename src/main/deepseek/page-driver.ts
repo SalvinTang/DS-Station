@@ -878,7 +878,7 @@ export class DeepSeekPage {
         for (const sel of DS_SELECTORS.assistantMessage) {
           let nodes;
           try { nodes = Array.from(document.querySelectorAll(sel)); } catch (e) { continue; }
-          nodes = nodes.filter(dsVisible);
+          nodes = nodes.filter(dsVisible).filter((node) => !node.closest('.ds-think-content'));
           if (!nodes.length) continue;
           return nodes.map(dsReadAnswer).filter(Boolean);
         }
@@ -941,14 +941,16 @@ export class DeepSeekPage {
     return this.run<{ text: string; html: string }>(`
       if (${currentTurn ? 'true' : 'false'}) {
         const root = dsCurrentTurnRoot();
-        const el = root?.querySelector('.ds-assistant-message-main-content');
-        if (el && dsVisible(el)) return { text: dsReadAnswer(el), html: el.outerHTML };
+        const candidates = Array.from(root?.querySelectorAll('.ds-assistant-message-main-content') || [])
+          .filter((el) => dsVisible(el) && !el.closest('.ds-think-content'));
+        const el = candidates[0] || null;
+        if (el) return { text: dsReadAnswer(el), html: el.outerHTML };
         return null;
       }
       for (const sel of DS_SELECTORS.assistantMessage) {
         let nodes;
         try { nodes = Array.from(document.querySelectorAll(sel)); } catch (e) { continue; }
-        nodes = nodes.filter(dsVisible);
+        nodes = nodes.filter(dsVisible).filter((node) => !node.closest('.ds-think-content'));
         if (!nodes.length) continue;
         const el = nodes[nodes.length - 1];
         return { text: dsReadAnswer(el), html: el.outerHTML };

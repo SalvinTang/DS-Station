@@ -33,9 +33,9 @@ export const QUICK_WINDOW_CORNER_RADIUS = 17
 export const QUICK_WINDOW_CONTENT_WIDTH = 420
 export const QUICK_WINDOW_CONTENT_DEFAULT_HEIGHT = 500
 
-/** 最小尺寸：宽 = 默认宽的 100%，高 = 默认高的 60% */
+/** 最小尺寸：宽度固定为默认宽度；高度也收紧到同样的最小值，避免窗口过矮时思考区放不下 */
 export const QUICK_WINDOW_CONTENT_MIN_WIDTH = QUICK_WINDOW_CONTENT_WIDTH
-export const QUICK_WINDOW_CONTENT_MIN_HEIGHT = Math.round(QUICK_WINDOW_CONTENT_DEFAULT_HEIGHT * 0.6)
+export const QUICK_WINDOW_CONTENT_MIN_HEIGHT = QUICK_WINDOW_CONTENT_MIN_WIDTH
 
 /** 设计稿（ui尺寸.html）：顶部功能栏高 40，鼠标移入才出现，移出 1 秒后隐藏 */
 export const QUICK_TOPBAR_HEIGHT = 40

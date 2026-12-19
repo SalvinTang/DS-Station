@@ -1467,9 +1467,48 @@ async function streamAnswer(
   let knownThinkingElapsed: number | undefined
   let thinkingElapsedPromise: Promise<number | null> | null = null
   let thinkingStartedAt: number | undefined
-  let answerStartedAt: number | undefined
+  let thinkingEndedAt: number | undefined
+  let sentThinkingStatus: ThinkingInfo['status'] | undefined
+
+  /*
+   * 深度思考开启时，正文要等网页的思考状态真正结束（或确认没有思考块）才放行。
+   * 页面可能先渲染出正文；这里只缓存最新一份，等闸门打开再推给快捷窗口。
+   */
+  const watchesThinking = options.deepThink || options.watchAll === true
+  let answerGateOpen = !watchesThinking
+  let pendingAnswer: { text: string; html: string } | null = null
+  let thinkingSeen = false
+  let thinkingSettled = !watchesThinking
+  let noThinkingTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearNoThinkingTimer = (): void => {
+    if (noThinkingTimer === null) return
+    clearTimeout(noThinkingTimer)
+    noThinkingTimer = null
+  }
+
+  const flushPendingAnswer = (): void => {
+    if (!answerGateOpen || !pendingAnswer || token.cancelled || viewEpoch !== quickViewEpoch) return
+    const answer = pendingAnswer
+    pendingAnswer = null
+    quick.sendEvent({ type: 'answer-update', text: answer.text, html: answer.html })
+  }
+
+  const openAnswerGate = (): void => {
+    clearNoThinkingTimer()
+    if (!answerGateOpen) answerGateOpen = true
+    flushPendingAnswer()
+  }
 
   const sendThinking = (thinking: ThinkingInfo): void => {
+    // 一旦网页已经确认结束，迟到的 thinking 事件不能把状态改回去
+    if (
+      (sentThinkingStatus === 'done' || sentThinkingStatus === 'stopped') &&
+      thinking.status === 'thinking'
+    ) {
+      return
+    }
+    sentThinkingStatus = thinking.status
     const json = JSON.stringify(thinking)
     if (json === lastThinkingJson) return
     lastThinkingJson = json
@@ -1502,32 +1541,55 @@ async function streamAnswer(
     thinkingElapsedPromise = null
     if (viewEpoch !== quickViewEpoch) return
 
-    // 接口还没准备好时用本地时间兜底：从第一段思考出现到正文开始
+    // 接口还没准备好时用本地时间兜底：从思考第一段出现到思考真正结束
     if (elapsed === null && thinkingStartedAt !== undefined) {
-      const end = answerStartedAt ?? Date.now()
+      const end = thinkingEndedAt ?? Date.now()
       elapsed = Math.max(1, Math.round((end - thinkingStartedAt) / 1000))
     }
     if (elapsed === null) return
 
     knownThinkingElapsed = elapsed
     const latest = await page.readCurrentThinking(options.answerIndex, options.currentTurn === true)
-    const base = latest ?? lastThinking
+    const base =
+      latest && latest.status !== 'thinking'
+        ? latest
+        : lastThinking && lastThinking.status !== 'thinking'
+          ? lastThinking
+          : null
     if (!base) return
-    sendThinking({
-      ...base,
-      status: base.status === 'stopped' ? 'stopped' : 'done',
-      elapsedSecs: elapsed,
-    })
+    sendThinking({ ...base, elapsedSecs: elapsed })
   }
 
-  const thinkingWatcher = options.deepThink || options.watchAll === true
+  const handleAnswerUpdate = (text: string, html: string): void => {
+    if (answerGateOpen) {
+      quick.sendEvent({ type: 'answer-update', text, html })
+      return
+    }
+    pendingAnswer = { text, html }
+    if (!thinkingSeen && noThinkingTimer === null) {
+      // 开启深度思考但页面始终没有思考块（例如模型直接回答）：不要一直关着正文
+      noThinkingTimer = setTimeout(() => {
+        noThinkingTimer = null
+        if (thinkingSeen || token.cancelled || viewEpoch !== quickViewEpoch) return
+        thinkingSettled = true
+        openAnswerGate()
+      }, 3000)
+    }
+  }
+
+  const thinkingWatcher = watchesThinking
     ? (async () => {
         while (!stopThinkingWatch && !token.cancelled && viewEpoch === quickViewEpoch) {
           const thinking = await page.readCurrentThinking(options.answerIndex, options.currentTurn === true)
           if (thinking) {
             lastThinking = thinking
+            thinkingSeen = true
+            clearNoThinkingTimer()
             if (thinkingStartedAt === undefined && thinking.status !== 'stopped') {
               thinkingStartedAt = Date.now()
+            }
+            if ((thinking.status === 'done' || thinking.status === 'stopped') && thinkingEndedAt === undefined) {
+              thinkingEndedAt = Date.now()
             }
             if (
               knownThinkingElapsed !== undefined &&
@@ -1540,8 +1602,16 @@ async function streamAnswer(
               knownThinkingElapsed = thinking.elapsedSecs
             }
             sendThinking(thinking)
-            if (thinking.status === 'done' && thinking.elapsedSecs === undefined) {
-              void ensureThinkingElapsed()
+            if (thinking.status === 'done') {
+              thinkingSettled = true
+              if (thinking.elapsedSecs === undefined) void ensureThinkingElapsed()
+              openAnswerGate()
+              break
+            }
+            if (thinking.status === 'stopped') {
+              thinkingSettled = true
+              pendingAnswer = null
+              break
             }
           }
           await delay(300)
@@ -1552,16 +1622,9 @@ async function streamAnswer(
   const appeared = await page.waitForAnswerChange(baseline, 45000, token, options.currentTurn === true)
   if (token.cancelled) return
   if (!appeared) throw new Error('等不到新的回答')
-  answerStartedAt = Date.now()
-
-  // 正文开始前先补到最终用时，这样正文第一行出现时标题已经是
-  //「已思考（用时 N 秒）」，而不是先显示无时间的「已思考」。
-  if (options.deepThink) await ensureThinkingElapsed()
 
   const got = await page.streamLastAnswer(
-    (text, html) => {
-      quick.sendEvent({ type: 'answer-update', text, html })
-    },
+    handleAnswerUpdate,
     ANSWER_MAX_STREAM_MS,
     token,
     options.currentTurn === true,
@@ -1596,16 +1659,23 @@ async function streamAnswer(
   }
 
   // 回答结束时最后确认一次思考状态和用时
-  if (options.deepThink && viewEpoch === quickViewEpoch) {
+  if (watchesThinking && viewEpoch === quickViewEpoch) {
     const finalThinking = await page.readCurrentThinking(options.answerIndex, options.currentTurn === true)
-    if (finalThinking) {
-      if (knownThinkingElapsed !== undefined && !finalThinking.elapsedSecs) {
-        finalThinking.elapsedSecs = knownThinkingElapsed
+    const baseThinking = finalThinking ?? lastThinking
+    if (baseThinking) {
+      if (knownThinkingElapsed !== undefined && !baseThinking.elapsedSecs) {
+        baseThinking.elapsedSecs = knownThinkingElapsed
       }
-      sendThinking({
-        ...finalThinking,
-        status: finalThinking.status === 'thinking' ? 'done' : finalThinking.status,
-      })
+      const status = baseThinking.status === 'thinking' ? 'done' : baseThinking.status
+      sendThinking({ ...baseThinking, status })
+      if (status === 'done') {
+        thinkingSettled = true
+        openAnswerGate()
+      }
+    } else if (!thinkingSettled) {
+      // 开启深度思考但始终没读到思考块：不要因为闸门没开而让正文永远不显示
+      thinkingSettled = true
+      openAnswerGate()
     }
   }
 }
