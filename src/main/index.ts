@@ -201,6 +201,11 @@ const attachmentPrep = new Map<string, Promise<void>>()
  */
 const toggleQuickWindow = (): void => {
   if (!startupFlow) return
+  if (startupFlow.isVerifying) {
+    startupFlow.showVerificationWindow()
+    console.log('[快捷窗口] 正在等待人机验证 → 打开主窗口')
+    return
+  }
   if (!startupFlow.canSummonQuickWindow()) {
     console.log('[快捷窗口] 未登录，快捷键不响应')
     return
@@ -231,6 +236,10 @@ async function refreshAccountName(): Promise<void> {
 /** 点击状态栏图标：已登录弹出菜单，未登录显示未关联状态 */
 async function openTrayMenu(): Promise<void> {
   if (!startupFlow?.isSettled) return
+  if (startupFlow.isVerifying) {
+    startupFlow.showVerificationWindow()
+    return
+  }
   const tray = ensureTrayMenuWindow()
   if (tray.isVisible) {
     tray.hide()

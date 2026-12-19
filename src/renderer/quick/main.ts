@@ -50,13 +50,20 @@ const EMPTY_TRAY_RESERVE = 70
 /** 窗口最高 200，输入框最多占 144，再多就出滚动条 */
 const TEXTAREA_MAX = MAX_WINDOW_HEIGHT - COMPOSER_CHROME
 
-/** 设计稿（ui尺寸.html）：鼠标移出窗口 1 秒后顶栏自动消失 */
+/** 鼠标进入窗口顶部多少像素内显示顶栏；移出后 1 秒自动消失 */
+const TOPBAR_SHOW_ZONE = 120
 const TOPBAR_HIDE_DELAY = 1000
+
+/** 用户发送后气泡最多保留的视觉行数 */
+const USER_BUBBLE_VISIBLE_LINES = 5
+const USER_BUBBLE_LINE_HEIGHT = 22
 
 /** 顶栏高 40；新消息的顶端对齐到它下面 10px */
 const TOPBAR_HEIGHT = 40
 const MESSAGE_TOP_GAP = 10
 const MESSAGE_TOP_ANCHOR = TOPBAR_HEIGHT + MESSAGE_TOP_GAP
+/** 被裁成最后 5 行的气泡：从外框内侧向下的顶部间距（顶栏是悬浮层，不计入） */
+const CLIPPED_BUBBLE_TOP_ANCHOR = 10
 
 /** 离顶部多少像素内就提前加载更早的历史 */
 const OLDER_TRIGGER = 150
@@ -355,6 +362,9 @@ let terminalPollToken = 0
 let historyLandingGroup: HTMLElement | null = null
 /** 窗口展开动画期间还有历史落点要在动画结束后校正 */
 let historyLandingPending = false
+/** 首次发送时窗口会从空态高度展开，消息落点要在窗口尺寸稳定后再对齐一次 */
+let sendAlignGroup: HTMLElement | null = null
+let sendAlignTimer: number | undefined
 /** 接口返回的完整历史（只渲染首屏需要的部分，其余留在内存里） */
 let historyAllMessages: HistoryMessage[] | null = null
 /** 历史首屏渲染的世代号，切换会话后让旧的延迟渲染失效 */
@@ -1499,6 +1509,10 @@ function updateScrollButton(): void {
 /**
  * 把刚发出的用户消息顶到「顶栏下方 10px」。
  *
+ * 超过 5 行的用户气泡只保留最后 5 行：
+ * - 无附件：整体向上滚动，气泡上方滚出可视区，用户仍可向上滚动看全；
+ * - 有附件：附件保持在可视区，只把文字气泡限制到 5 行并滚到末尾。
+ *
  * 内容底部不够长时，光滚动是到不了那个位置的（滚动会夹在底部），
  * 所以先用 messagesTail 在下面补足一段空白，回答结束再收回。
  *
@@ -1508,14 +1522,45 @@ function updateScrollButton(): void {
 function alignMessageToTop(group: HTMLElement, animate: boolean): void {
   messagesTail.style.height = '0px'
 
-  const messageTop =
-    group.getBoundingClientRect().top - messages.getBoundingClientRect().top + messages.scrollTop
-  const below = messagesInner.getBoundingClientRect().bottom - group.getBoundingClientRect().bottom
-  // 视图里消息下方还要放得下「消息自身 + 后面的内容」
-  const needed = messages.clientHeight - MESSAGE_TOP_ANCHOR - group.offsetHeight - below
-  if (needed > 0) messagesTail.style.height = `${needed + TAIL_SLACK}px`
+  const bubble = group.querySelector('.bubble') as HTMLElement | null
+  const hasAttachments = !!group.querySelector('.msg-attachments')
+  let clippedTargetTop: number | null = null
 
-  const target = Math.max(0, messageTop - MESSAGE_TOP_ANCHOR)
+  if (bubble) {
+    // 先恢复自然高度，避免上一次裁剪影响本次测量
+    bubble.style.maxHeight = ''
+    bubble.style.overflowY = ''
+    bubble.style.overscrollBehavior = ''
+    bubble.scrollTop = 0
+
+    const style = getComputedStyle(bubble)
+    const lineHeight = parseFloat(style.lineHeight) || USER_BUBBLE_LINE_HEIGHT
+    const paddingTop = parseFloat(style.paddingTop) || 0
+    const paddingBottom = parseFloat(style.paddingBottom) || 0
+    const contentHeight = bubble.clientHeight - paddingTop - paddingBottom
+    const visibleHeight = lineHeight * USER_BUBBLE_VISIBLE_LINES
+
+    if (contentHeight > visibleHeight + 1) {
+      if (hasAttachments) {
+        const maxHeight = visibleHeight + paddingTop + paddingBottom
+        bubble.style.maxHeight = `${maxHeight}px`
+        bubble.style.overflowY = 'auto'
+        bubble.style.overscrollBehavior = 'contain'
+        bubble.scrollTop = bubble.scrollHeight
+      } else {
+        const bubbleTop =
+          bubble.getBoundingClientRect().top - messages.getBoundingClientRect().top + messages.scrollTop
+        const offset = bubble.clientHeight - (visibleHeight + paddingBottom)
+        clippedTargetTop = bubbleTop + offset - CLIPPED_BUBBLE_TOP_ANCHOR
+      }
+    }
+  }
+
+  const groupTop =
+    group.getBoundingClientRect().top - messages.getBoundingClientRect().top + messages.scrollTop
+  const target = Math.max(0, clippedTargetTop ?? groupTop - MESSAGE_TOP_ANCHOR)
+  const needed = target + messages.clientHeight - contentBottom()
+  if (needed > 0) messagesTail.style.height = `${needed + TAIL_SLACK}px`
 
   if (!animate) {
     // 空态发出的第一条：窗口还在展开，直接落位即可
@@ -1529,6 +1574,33 @@ function alignMessageToTop(group: HTMLElement, animate: boolean): void {
   requestAnimationFrame(() => {
     messages.scrollTo({ top: target, behavior: 'smooth' })
   })
+}
+
+function scheduleSendAlign(group: HTMLElement): void {
+  sendAlignGroup = group
+  if (sendAlignTimer) window.clearTimeout(sendAlignTimer)
+  sendAlignTimer = window.setTimeout(() => {
+    sendAlignTimer = undefined
+    realignSendGroup()
+    sendAlignGroup = null
+  }, 600)
+}
+
+function realignSendGroup(): void {
+  const group = sendAlignGroup
+  if (!group || !group.isConnected || mode !== 'content') return
+  // 思考已经开始并锁住外层滚动时，不再移动用户气泡，避免把思考模块顶走
+  if (messages.classList.contains('thinking-locked')) return
+  alignMessageToTop(group, false)
+  updateScrollButton()
+}
+
+function clearSendAlign(): void {
+  if (sendAlignTimer) {
+    window.clearTimeout(sendAlignTimer)
+    sendAlignTimer = undefined
+  }
+  sendAlignGroup = null
 }
 
 /** 实时思考正文的高度上限；下方空间不够时自动收缩，不移动标题位置 */
@@ -1695,11 +1767,27 @@ function removeSearchUi(group: HTMLElement): void {
 /**
  * 在回答组里增删顶部搜索胶囊时，保持回答正文在屏幕上的位置不变。
  * 否则回答结束补拉搜索结果时，顶部胶囊突然出现，会把整段回答往下推。
+ *
+ * 但如果这一轮的用户气泡还在可视区里，就不能通过改滚动位置来补偿：
+ * 那会把用户气泡一起往上/下顶走。此时保持用户气泡不动，让回答自己顺延。
  */
 function withStableAnswerPosition(group: HTMLElement, mutate: () => void): void {
   if (!group.isConnected) {
     mutate()
     return
+  }
+  const userGroup = group.previousElementSibling as HTMLElement | null
+  const userBubble =
+    userGroup?.classList.contains('msg-group-user')
+      ? (userGroup.querySelector('.bubble') as HTMLElement | null)
+      : null
+  if (userBubble) {
+    const messagesRect = messages.getBoundingClientRect()
+    const bubbleRect = userBubble.getBoundingClientRect()
+    if (bubbleRect.bottom > messagesRect.top + 1 && bubbleRect.top < messagesRect.bottom) {
+      mutate()
+      return
+    }
   }
   const anchor = (group.querySelector('.msg-ai') ?? group) as HTMLElement
   const before = anchor.getBoundingClientRect().top
@@ -3015,6 +3103,7 @@ function removeThinking(): void {
 
 function clearMessages(): void {
   historyLandingGroup = null
+  clearSendAlign()
   historyHasOlder = false
   historyOlderLoading = false
   historyLazyArmed = false
@@ -3467,15 +3556,19 @@ function submit(): void {
   renderAttachmentTray()
   addThinking()
 
-  // 新消息顶到「顶栏下方 10px」，每次发消息都能从最上面开始看
-  const group = bubble.closest('.msg-group') as HTMLElement | null
-  // 第一条（空态→有内容态）不做滚动动画，直接落位
-  if (group) alignMessageToTop(group, !enteringContent)
-  updateScrollButton()
-
+  // 先清空输入框并恢复输入区高度，再对齐用户消息，
+  // 否则长文本刚发出去时输入区还很高，消息区高度不对，最后 5 行的落点会偏。
   busy = true
   input.value = ''
   autosize()
+
+  // 新消息顶到「顶栏下方 10px」，长消息只保留最后 5 行
+  const group = bubble.closest('.msg-group') as HTMLElement | null
+  // 第一条（空态→有内容态）不做滚动动画，直接落位
+  if (group) alignMessageToTop(group, !enteringContent)
+  if (group && enteringContent) scheduleSendAlign(group)
+  updateScrollButton()
+
   syncSendState()
   syncUserMessageActions()
   // 发送后光标留在输入框，方便接着写下一句
@@ -3679,6 +3772,7 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
       // 展开动画结束，内容淡入
       app.classList.remove('content-enter')
       placeMessagesFade()
+      realignSendGroup()
 
       // 历史对话的落点：窗口动画结束后再精确对齐一次最后一条用户消息
       if (historyLandingPending && mode === 'content') {
@@ -4105,7 +4199,7 @@ document.addEventListener('keydown', (event) => {
   }
 })
 
-// 设计稿：鼠标移入窗口任意位置出现顶栏，移出后 2 秒自动消失
+// 鼠标进入窗口顶部 120px 热区才显示顶栏；移出热区或窗口后 1 秒自动消失
 function showTopbar(): void {
   if (mode !== 'content') return
   if (topbarTimer) window.clearTimeout(topbarTimer)
@@ -4122,11 +4216,15 @@ function scheduleTopbarHide(): void {
   }, TOPBAR_HIDE_DELAY)
 }
 
-app.addEventListener('mouseenter', showTopbar)
-// 兜底：面板是「在鼠标下面冒出来」的，那一刻不会有 mouseenter，
-// 所以还要听 mousemove
-app.addEventListener('mousemove', showTopbar)
-app.addEventListener('mouseleave', scheduleTopbarHide)
+function handleTopbarPointer(event: MouseEvent): void {
+  if (mode !== 'content') return
+  const top = app.getBoundingClientRect().top
+  if (event.clientY - top <= TOPBAR_SHOW_ZONE) showTopbar()
+  else scheduleTopbarHide()
+}
+
+window.addEventListener('mousemove', handleTopbarPointer)
+document.documentElement.addEventListener('mouseleave', scheduleTopbarHide)
 
 tbClose?.addEventListener('click', () => window.ds?.hideQuickWindow())
 tbNewChat?.addEventListener('click', () => {
@@ -4246,6 +4344,7 @@ window.addEventListener('resize', () => {
   syncAppWidth()
   syncListAnchor()
   placeMessagesFade()
+  realignSendGroup()
   const liveBlock = messagesInner.querySelector('.think-block.is-live-thinking') as HTMLElement | null
   if (liveBlock) {
     fitLiveThinkingBody(liveBlock)

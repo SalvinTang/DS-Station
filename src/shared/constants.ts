@@ -8,10 +8,14 @@ export const SESSION_PARTITION = 'persist:deepseek'
 
 /**
  * 允许在应用内部打开的第三方域。
- * 目前只有第三方登录会用到（DeepSeek 登录页提供 Apple 账号登录）。
- * 其余一律交给系统浏览器，避免把 DeepSeek 页面导航走。
+ * 第三方登录（DeepSeek 登录页提供 Apple 账号登录）和 Cloudflare 人机验证
+ * 需要留在应用内，其他一律交给系统浏览器，避免把 DeepSeek 页面导航走。
  */
-export const IN_APP_AUTH_HOSTS: readonly string[] = ['appleid.apple.com', 'idmsa.apple.com']
+export const IN_APP_AUTH_HOSTS: readonly string[] = [
+  'appleid.apple.com',
+  'idmsa.apple.com',
+  'challenges.cloudflare.com',
+]
 
 // ── 快捷窗口（数值全部取自设计稿）────────────────────────────────
 

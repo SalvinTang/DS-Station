@@ -289,6 +289,8 @@ body {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* 回答区内容变化时不要让浏览器自动改滚动位置，避免顶走用户气泡 */
+  overflow-anchor: none;
   /* 展开动画期间先藏起来，动画结束再淡入 */
   transition: opacity 0.22s ease;
   /* 左右距窗口边缘 18px；顶部仍是 9px，保证正文从顶栏下方 10px 开始 */
