@@ -8,10 +8,14 @@ export const SESSION_PARTITION = 'persist:deepseek'
 
 /**
  * 允许在应用内部打开的第三方域。
- * 目前只有第三方登录会用到（DeepSeek 登录页提供 Apple 账号登录）。
- * 其余一律交给系统浏览器，避免把 DeepSeek 页面导航走。
+ * 第三方登录（DeepSeek 登录页提供 Apple 账号登录）和 Cloudflare 人机验证
+ * 需要留在应用内，其他一律交给系统浏览器，避免把 DeepSeek 页面导航走。
  */
-export const IN_APP_AUTH_HOSTS: readonly string[] = ['appleid.apple.com', 'idmsa.apple.com']
+export const IN_APP_AUTH_HOSTS: readonly string[] = [
+  'appleid.apple.com',
+  'idmsa.apple.com',
+  'challenges.cloudflare.com',
+]
 
 // ── 快捷窗口（数值全部取自设计稿）────────────────────────────────
 
@@ -33,9 +37,9 @@ export const QUICK_WINDOW_CORNER_RADIUS = 17
 export const QUICK_WINDOW_CONTENT_WIDTH = 420
 export const QUICK_WINDOW_CONTENT_DEFAULT_HEIGHT = 500
 
-/** 最小尺寸：宽 = 默认宽的 100%，高 = 默认高的 60% */
+/** 最小尺寸：宽度固定为默认宽度；高度也收紧到同样的最小值，避免窗口过矮时思考区放不下 */
 export const QUICK_WINDOW_CONTENT_MIN_WIDTH = QUICK_WINDOW_CONTENT_WIDTH
-export const QUICK_WINDOW_CONTENT_MIN_HEIGHT = Math.round(QUICK_WINDOW_CONTENT_DEFAULT_HEIGHT * 0.6)
+export const QUICK_WINDOW_CONTENT_MIN_HEIGHT = QUICK_WINDOW_CONTENT_MIN_WIDTH
 
 /** 设计稿（ui尺寸.html）：顶部功能栏高 40，鼠标移入才出现，移出 1 秒后隐藏 */
 export const QUICK_TOPBAR_HEIGHT = 40

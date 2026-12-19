@@ -289,10 +289,17 @@ body {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* 回答区内容变化时不要让浏览器自动改滚动位置，避免顶走用户气泡 */
+  overflow-anchor: none;
   /* 展开动画期间先藏起来，动画结束再淡入 */
   transition: opacity 0.22s ease;
   /* 左右距窗口边缘 18px；顶部仍是 9px，保证正文从顶栏下方 10px 开始 */
   padding: 9px 17px 0;
+}
+
+/* 正在思考期间外层消息区固定，滚动只作用于思考正文 */
+.messages.thinking-locked {
+  overflow-y: hidden;
 }
 
 .app[data-mode='empty'] .messages {
@@ -978,6 +985,10 @@ body {
   border-radius: 4px;
 }
 
+.think-block.is-thinking .think-head {
+  cursor: default;
+}
+
 /* 顶部功能栏出现时，思考标题跟着下移，靠在功能栏底部 */
 .topbar.show ~ .messages .think-head {
   top: 31px;
@@ -1042,6 +1053,14 @@ body {
 .think-block.is-open .think-body,
 .think-block.is-collapsing .think-body {
   display: block;
+}
+
+/* 实时思考期间：固定高度、内部滚动；结束后自动收起并移除，手动展开恢复自然高度 */
+.think-block.is-live-thinking .think-body {
+  display: block;
+  height: 200px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* 思考正文：小号 Markdown，左侧小圆点和竖线 */

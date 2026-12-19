@@ -33,7 +33,7 @@ export interface SwitchStates {
 }
 
 /** logged-out 是确定的；unknown 表示页面还没准备好，不代表没登录 */
-export type LoginState = 'logged-in' | 'logged-out' | 'unknown'
+export type LoginState = 'logged-in' | 'logged-out' | 'unknown' | 'verifying'
 
 /**
  * 取消令牌。
@@ -82,10 +82,18 @@ export class DeepSeekPage {
    *   1. 地址不是登录页 —— 未登录时首页会先渲染一下再跳到 /sign_in
    *   2. 页面上能找到对话输入框 —— 登录页的账号输入框也可见，不能只看 DOM
    *
+   * 人机验证弹窗可能盖在输入框上面，所以先检查验证状态。
    * 页面还在加载、或者命令执行失败时返回 'unknown'，交给调用方决定要不要等。
    */
   async loginState(): Promise<LoginState> {
     const url = this.wc.getURL()
+    if (/challenges\.cloudflare\.com|__cf_chl|challenge-platform/i.test(url)) {
+      return 'verifying'
+    }
+
+    const verification = await this.verificationState()
+    if (verification === 'verifying') return 'verifying'
+
     if (!url.startsWith(DEEPSEEK_ORIGIN)) return 'unknown'
     if (/\/sign_in(?:$|[/?#])/.test(url)) return 'logged-out'
 
@@ -94,8 +102,88 @@ export class DeepSeekPage {
     return checks.composer ? 'logged-in' : 'unknown'
   }
 
+  /**
+   * 页面上是否正在显示人机验证/安全验证弹层。
+   * 只认可见的验证 iframe、遮罩或带验证文案的弹窗，避免把普通回答误判成验证。
+   */
+  async verificationState(): Promise<'verifying' | 'clear' | 'unknown'> {
+    const result = await this.run<boolean | null>(`
+      const excluded = (el) =>
+        !!(el && el.closest && el.closest('#ds-station-verification-notice'));
+      const visible = (el) => {
+        if (!el || excluded(el)) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 8 || r.height < 8) return false;
+        const s = getComputedStyle(el);
+        return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0;
+      };
+
+      const href = location.href || '';
+      const title = document.title || '';
+      if (/challenges\\.cloudflare\\.com|__cf_chl|challenge-platform/i.test(href)) return true;
+      if (/(just a moment|attention required|checking your browser|security verification|安全验证|人机验证)/i.test(title)) return true;
+
+      for (const frame of Array.from(document.querySelectorAll('iframe, frame'))) {
+        if (!visible(frame)) continue;
+        const src = String(frame.getAttribute('src') || '');
+        const ft = String(frame.getAttribute('title') || '');
+        if (/(challenges\\.cloudflare\\.com|captcha|challenge|turnstile|geetest|verify|验证)/i.test(src + ' ' + ft)) {
+          return true;
+        }
+      }
+
+      const keywords = /(verify you are human|human verification|security verification|checking your browser|just a moment|are you a robot|captcha|安全验证|人机验证|请完成验证|请完成安全验证|拖动滑块|滑块验证|验证码)/i;
+
+      const roots = Array.from(document.querySelectorAll(
+        '[role="dialog"], [aria-modal="true"], [class*="modal" i], [class*="dialog" i], [class*="captcha" i], [class*="challenge" i], [class*="verify" i], [class*="verification" i]',
+      ));
+      for (const el of roots) {
+        if (!visible(el)) continue;
+        const t = ((el.innerText || el.textContent) || '').replace(/\\s+/g, ' ').trim();
+        if (t && t.length <= 260 && keywords.test(t)) return true;
+      }
+
+      // 兜底：直接挂在 body 下的浮层/弹窗
+      for (const el of Array.from(document.body ? document.body.children : [])) {
+        if (!visible(el)) continue;
+        const s = getComputedStyle(el);
+        if (s.position !== 'fixed' && s.position !== 'absolute') continue;
+        const t = ((el.innerText || el.textContent) || '').replace(/\\s+/g, ' ').trim();
+        if (t && t.length <= 220 && keywords.test(t)) return true;
+      }
+
+      return false;
+    `)
+    if (result === null) return 'unknown'
+    return result ? 'verifying' : 'clear'
+  }
+
   async isLoggedIn(): Promise<boolean> {
     return (await this.loginState()) === 'logged-in'
+  }
+
+  /** 在页面顶部显示一条不拦截操作的安全验证提示 */
+  async showVerificationNotice(text: string): Promise<void> {
+    await this.run(`
+      const id = 'ds-station-verification-notice';
+      let el = document.getElementById(id);
+      if (!el) {
+        el = document.createElement('div');
+        el.id = id;
+        el.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:min(560px,calc(100vw - 40px));padding:9px 18px;border-radius:999px;background:rgba(17,24,39,0.94);color:#fff;font:13px/20px -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,0.22);pointer-events:none;';
+        document.documentElement.appendChild(el);
+      }
+      el.textContent = ${JSON.stringify(text)};
+      return true;
+    `)
+  }
+
+  async hideVerificationNotice(): Promise<void> {
+    await this.run(`
+      const el = document.getElementById('ds-station-verification-notice');
+      if (el) el.remove();
+      return true;
+    `)
   }
 
   /**
@@ -878,7 +966,7 @@ export class DeepSeekPage {
         for (const sel of DS_SELECTORS.assistantMessage) {
           let nodes;
           try { nodes = Array.from(document.querySelectorAll(sel)); } catch (e) { continue; }
-          nodes = nodes.filter(dsVisible);
+          nodes = nodes.filter(dsVisible).filter((node) => !node.closest('.ds-think-content'));
           if (!nodes.length) continue;
           return nodes.map(dsReadAnswer).filter(Boolean);
         }
@@ -941,14 +1029,16 @@ export class DeepSeekPage {
     return this.run<{ text: string; html: string }>(`
       if (${currentTurn ? 'true' : 'false'}) {
         const root = dsCurrentTurnRoot();
-        const el = root?.querySelector('.ds-assistant-message-main-content');
-        if (el && dsVisible(el)) return { text: dsReadAnswer(el), html: el.outerHTML };
+        const candidates = Array.from(root?.querySelectorAll('.ds-assistant-message-main-content') || [])
+          .filter((el) => dsVisible(el) && !el.closest('.ds-think-content'));
+        const el = candidates[0] || null;
+        if (el) return { text: dsReadAnswer(el), html: el.outerHTML };
         return null;
       }
       for (const sel of DS_SELECTORS.assistantMessage) {
         let nodes;
         try { nodes = Array.from(document.querySelectorAll(sel)); } catch (e) { continue; }
-        nodes = nodes.filter(dsVisible);
+        nodes = nodes.filter(dsVisible).filter((node) => !node.closest('.ds-think-content'));
         if (!nodes.length) continue;
         const el = nodes[nodes.length - 1];
         return { text: dsReadAnswer(el), html: el.outerHTML };

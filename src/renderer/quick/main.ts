@@ -50,13 +50,20 @@ const EMPTY_TRAY_RESERVE = 70
 /** 窗口最高 200，输入框最多占 144，再多就出滚动条 */
 const TEXTAREA_MAX = MAX_WINDOW_HEIGHT - COMPOSER_CHROME
 
-/** 设计稿（ui尺寸.html）：鼠标移出窗口 1 秒后顶栏自动消失 */
+/** 鼠标进入窗口顶部多少像素内显示顶栏；移出后 1 秒自动消失 */
+const TOPBAR_SHOW_ZONE = 120
 const TOPBAR_HIDE_DELAY = 1000
+
+/** 用户发送后气泡最多保留的视觉行数 */
+const USER_BUBBLE_VISIBLE_LINES = 5
+const USER_BUBBLE_LINE_HEIGHT = 22
 
 /** 顶栏高 40；新消息的顶端对齐到它下面 10px */
 const TOPBAR_HEIGHT = 40
 const MESSAGE_TOP_GAP = 10
 const MESSAGE_TOP_ANCHOR = TOPBAR_HEIGHT + MESSAGE_TOP_GAP
+/** 被裁成最后 5 行的气泡：从外框内侧向下的顶部间距（顶栏是悬浮层，不计入） */
+const CLIPPED_BUBBLE_TOP_ANCHOR = 10
 
 /** 离顶部多少像素内就提前加载更早的历史 */
 const OLDER_TRIGGER = 150
@@ -355,6 +362,9 @@ let terminalPollToken = 0
 let historyLandingGroup: HTMLElement | null = null
 /** 窗口展开动画期间还有历史落点要在动画结束后校正 */
 let historyLandingPending = false
+/** 首次发送时窗口会从空态高度展开，消息落点要在窗口尺寸稳定后再对齐一次 */
+let sendAlignGroup: HTMLElement | null = null
+let sendAlignTimer: number | undefined
 /** 接口返回的完整历史（只渲染首屏需要的部分，其余留在内存里） */
 let historyAllMessages: HistoryMessage[] | null = null
 /** 历史首屏渲染的世代号，切换会话后让旧的延迟渲染失效 */
@@ -1488,7 +1498,7 @@ function suppressScrollButtonDuringAnimation(): void {
  * 生成文字时**不自动跟随**，所以新内容长出来之后这个按钮会重新出现。
  */
 function updateScrollButton(): void {
-  if (suppressScrollButton) {
+  if (suppressScrollButton || messages.classList.contains('thinking-locked')) {
     scrollBottomButton.classList.remove('show')
     return
   }
@@ -1499,6 +1509,10 @@ function updateScrollButton(): void {
 /**
  * 把刚发出的用户消息顶到「顶栏下方 10px」。
  *
+ * 超过 5 行的用户气泡只保留最后 5 行：
+ * - 无附件：整体向上滚动，气泡上方滚出可视区，用户仍可向上滚动看全；
+ * - 有附件：附件保持在可视区，只把文字气泡限制到 5 行并滚到末尾。
+ *
  * 内容底部不够长时，光滚动是到不了那个位置的（滚动会夹在底部），
  * 所以先用 messagesTail 在下面补足一段空白，回答结束再收回。
  *
@@ -1508,14 +1522,45 @@ function updateScrollButton(): void {
 function alignMessageToTop(group: HTMLElement, animate: boolean): void {
   messagesTail.style.height = '0px'
 
-  const messageTop =
-    group.getBoundingClientRect().top - messages.getBoundingClientRect().top + messages.scrollTop
-  const below = messagesInner.getBoundingClientRect().bottom - group.getBoundingClientRect().bottom
-  // 视图里消息下方还要放得下「消息自身 + 后面的内容」
-  const needed = messages.clientHeight - MESSAGE_TOP_ANCHOR - group.offsetHeight - below
-  if (needed > 0) messagesTail.style.height = `${needed + TAIL_SLACK}px`
+  const bubble = group.querySelector('.bubble') as HTMLElement | null
+  const hasAttachments = !!group.querySelector('.msg-attachments')
+  let clippedTargetTop: number | null = null
 
-  const target = Math.max(0, messageTop - MESSAGE_TOP_ANCHOR)
+  if (bubble) {
+    // 先恢复自然高度，避免上一次裁剪影响本次测量
+    bubble.style.maxHeight = ''
+    bubble.style.overflowY = ''
+    bubble.style.overscrollBehavior = ''
+    bubble.scrollTop = 0
+
+    const style = getComputedStyle(bubble)
+    const lineHeight = parseFloat(style.lineHeight) || USER_BUBBLE_LINE_HEIGHT
+    const paddingTop = parseFloat(style.paddingTop) || 0
+    const paddingBottom = parseFloat(style.paddingBottom) || 0
+    const contentHeight = bubble.clientHeight - paddingTop - paddingBottom
+    const visibleHeight = lineHeight * USER_BUBBLE_VISIBLE_LINES
+
+    if (contentHeight > visibleHeight + 1) {
+      if (hasAttachments) {
+        const maxHeight = visibleHeight + paddingTop + paddingBottom
+        bubble.style.maxHeight = `${maxHeight}px`
+        bubble.style.overflowY = 'auto'
+        bubble.style.overscrollBehavior = 'contain'
+        bubble.scrollTop = bubble.scrollHeight
+      } else {
+        const bubbleTop =
+          bubble.getBoundingClientRect().top - messages.getBoundingClientRect().top + messages.scrollTop
+        const offset = bubble.clientHeight - (visibleHeight + paddingBottom)
+        clippedTargetTop = bubbleTop + offset - CLIPPED_BUBBLE_TOP_ANCHOR
+      }
+    }
+  }
+
+  const groupTop =
+    group.getBoundingClientRect().top - messages.getBoundingClientRect().top + messages.scrollTop
+  const target = Math.max(0, clippedTargetTop ?? groupTop - MESSAGE_TOP_ANCHOR)
+  const needed = target + messages.clientHeight - contentBottom()
+  if (needed > 0) messagesTail.style.height = `${needed + TAIL_SLACK}px`
 
   if (!animate) {
     // 空态发出的第一条：窗口还在展开，直接落位即可
@@ -1531,22 +1576,53 @@ function alignMessageToTop(group: HTMLElement, animate: boolean): void {
   })
 }
 
+function scheduleSendAlign(group: HTMLElement): void {
+  sendAlignGroup = group
+  if (sendAlignTimer) window.clearTimeout(sendAlignTimer)
+  sendAlignTimer = window.setTimeout(() => {
+    sendAlignTimer = undefined
+    realignSendGroup()
+    sendAlignGroup = null
+  }, 600)
+}
+
+function realignSendGroup(): void {
+  const group = sendAlignGroup
+  if (!group || !group.isConnected || mode !== 'content') return
+  // 思考已经开始并锁住外层滚动时，不再移动用户气泡，避免把思考模块顶走
+  if (messages.classList.contains('thinking-locked')) return
+  alignMessageToTop(group, false)
+  updateScrollButton()
+}
+
+function clearSendAlign(): void {
+  if (sendAlignTimer) {
+    window.clearTimeout(sendAlignTimer)
+    sendAlignTimer = undefined
+  }
+  sendAlignGroup = null
+}
+
+/** 实时思考正文的高度上限；下方空间不够时自动收缩，不移动标题位置 */
+const LIVE_THINK_BODY_MAX_HEIGHT = 200
+const LIVE_THINK_BODY_MIN_HEIGHT = 80
+const THINK_BLOCK_BOTTOM_GAP = 10
+
 /**
- * 思考结束、正文开始：把正文第一行顶到「顶栏下方 10px」。
- * 上方已经看完的思考块随之滚出视野，用户直接看正文逐步出现。
+ * 不滚动标题，只在当前位置向下展开思考正文：
+ * 可用空间不足 200px 时收缩到剩余高度，避免把标题顶走或让内容落到视口外。
  */
-function alignAnswerBodyToTop(body: HTMLElement): void {
-  messagesTail.style.height = '0px'
-
-  const bodyRect = body.getBoundingClientRect()
-  const bodyTop = bodyRect.top - messages.getBoundingClientRect().top + messages.scrollTop
-  const below = messagesInner.getBoundingClientRect().bottom - bodyRect.bottom
-  const needed = messages.clientHeight - MESSAGE_TOP_ANCHOR - body.offsetHeight - below
-  if (needed > 0) messagesTail.style.height = `${needed + TAIL_SLACK}px`
-
-  const target = Math.max(0, bodyTop - MESSAGE_TOP_ANCHOR)
-  suppressScrollButtonDuringAnimation()
-  messages.scrollTo({ top: target, behavior: 'smooth' })
+function fitLiveThinkingBody(block: HTMLElement): void {
+  const body = block.querySelector('.think-body') as HTMLElement | null
+  if (!body) return
+  const messagesBottom = messages.getBoundingClientRect().bottom
+  const bodyTop = body.getBoundingClientRect().top
+  const available = Math.floor(messagesBottom - bodyTop - THINK_BLOCK_BOTTOM_GAP)
+  const height = Math.max(
+    LIVE_THINK_BODY_MIN_HEIGHT,
+    Math.min(LIVE_THINK_BODY_MAX_HEIGHT, available),
+  )
+  body.style.height = `${height}px`
 }
 
 
@@ -1691,11 +1767,27 @@ function removeSearchUi(group: HTMLElement): void {
 /**
  * 在回答组里增删顶部搜索胶囊时，保持回答正文在屏幕上的位置不变。
  * 否则回答结束补拉搜索结果时，顶部胶囊突然出现，会把整段回答往下推。
+ *
+ * 但如果这一轮的用户气泡还在可视区里，就不能通过改滚动位置来补偿：
+ * 那会把用户气泡一起往上/下顶走。此时保持用户气泡不动，让回答自己顺延。
  */
 function withStableAnswerPosition(group: HTMLElement, mutate: () => void): void {
   if (!group.isConnected) {
     mutate()
     return
+  }
+  const userGroup = group.previousElementSibling as HTMLElement | null
+  const userBubble =
+    userGroup?.classList.contains('msg-group-user')
+      ? (userGroup.querySelector('.bubble') as HTMLElement | null)
+      : null
+  if (userBubble) {
+    const messagesRect = messages.getBoundingClientRect()
+    const bubbleRect = userBubble.getBoundingClientRect()
+    if (bubbleRect.bottom > messagesRect.top + 1 && bubbleRect.top < messagesRect.bottom) {
+      mutate()
+      return
+    }
   }
   const anchor = (group.querySelector('.msg-ai') ?? group) as HTMLElement
   const before = anchor.getBoundingClientRect().top
@@ -1809,6 +1901,37 @@ function thinkingTitle(thinking: ThinkingInfo): string {
 /** 深度思考块的状态信息，回答结束/停止时用来更新标题 */
 const groupThinkingInfo = new WeakMap<HTMLElement, ThinkingInfo>()
 
+interface PendingAnswer {
+  body: HTMLElement
+  text: string
+  html?: string
+}
+
+/** 思考结束后的收起动画期间，正文先暂存，动画结束再显示 */
+const pendingAnswers = new WeakMap<HTMLElement, PendingAnswer>()
+
+function renderStreamingAnswerUpdate(body: HTMLElement, text: string, html?: string): void {
+  /*
+   * 已经渲染过页面 HTML 的气泡，不能被一次没有 HTML 的增量
+   * 降级成纯文本（网页收尾重排时偶尔会读到空 HTML）。
+   */
+  if (!html && body.classList.contains('md')) {
+    updateScrollButton()
+    return
+  }
+  renderAiContent(body, text, html)
+  updateScrollButton()
+}
+
+function flushPendingAnswer(group: HTMLElement): void {
+  const pending = pendingAnswers.get(group)
+  if (!pending) return
+  pendingAnswers.delete(group)
+  if (!pending.body.isConnected) return
+  removeThinking()
+  renderStreamingAnswerUpdate(pending.body, pending.text, pending.html)
+}
+
 function createThinkBlock(group: HTMLElement, collapsed: boolean): HTMLElement {
   const block = document.createElement('div')
   block.className = 'think-block'
@@ -1830,6 +1953,7 @@ function createThinkBlock(group: HTMLElement, collapsed: boolean): HTMLElement {
   const head = block.querySelector('.think-head') as HTMLButtonElement
   head.setAttribute('aria-expanded', String(block.classList.contains('is-open')))
   head.addEventListener('click', () => {
+    if (block.dataset.status === 'thinking') return
     if (block.dataset.animating === '1') return
     if (block.classList.contains('is-open')) collapseThinkBlock(block, head)
     else {
@@ -1848,7 +1972,7 @@ function createThinkBlock(group: HTMLElement, collapsed: boolean): HTMLElement {
  * 只看收起后的布局，标题会停在原位、正文贴到标题下面；
  * 高度和滚动同步动画，避免内容瞬间跳一下再滚很远。
  */
-function collapseThinkBlock(block: HTMLElement, head: HTMLElement): void {
+function collapseThinkBlock(block: HTMLElement, head: HTMLElement, onDone?: () => void): void {
   const body = block.querySelector('.think-body') as HTMLElement | null
   const close = (): void => {
     block.classList.remove('is-open')
@@ -1856,6 +1980,7 @@ function collapseThinkBlock(block: HTMLElement, head: HTMLElement): void {
   }
   if (!body) {
     close()
+    onDone?.()
     return
   }
 
@@ -1900,6 +2025,7 @@ function collapseThinkBlock(block: HTMLElement, head: HTMLElement): void {
     body.style.overflow = ''
     block.classList.remove('is-collapsing')
     delete block.dataset.animating
+    onDone?.()
   }
 
   requestAnimationFrame(step)
@@ -1993,55 +2119,114 @@ function renderThinkingSegments(
   container.replaceChildren(fragment)
 }
 
+/** 思考结束：收起动画完成后统一解除固定高度、滚动锁，并放出被暂存的正文 */
+function autoCollapseThinking(
+  group: HTMLElement,
+  block: HTMLElement,
+  status: 'done' | 'stopped',
+): void {
+  const head = block.querySelector('.think-head') as HTMLButtonElement | null
+  const finish = (): void => {
+    block.classList.remove('is-live-thinking')
+    const body = block.querySelector('.think-body') as HTMLElement | null
+    if (body) body.style.height = ''
+    messages.classList.remove('thinking-locked')
+    if (status === 'done') flushPendingAnswer(group)
+    else pendingAnswers.delete(group)
+    updateScrollButton()
+  }
+
+  if (!head || !block.classList.contains('is-open')) {
+    finish()
+    return
+  }
+  collapseThinkBlock(block, head, finish)
+}
+
 function attachThinking(
   group: HTMLElement,
   thinking: ThinkingInfo,
   options: { collapsed?: boolean } = {},
 ): void {
+  const existing = group.querySelector('.think-block') as HTMLElement | null
+  const previous = groupThinkingInfo.get(group)
+  const previousStatus =
+    (existing?.dataset.status as ThinkingInfo['status'] | undefined) ?? previous?.status
+
+  // 已经结束的思考块不能被迟到的 thinking 事件改回“正在思考”
+  if ((previousStatus === 'done' || previousStatus === 'stopped') && thinking.status === 'thinking') {
+    return
+  }
+
+  const live = options.collapsed !== true
+  const wasThinking = previousStatus === 'thinking'
+  const sameBody =
+    !!previous &&
+    JSON.stringify(previous.segments) === JSON.stringify(thinking.segments) &&
+    JSON.stringify(previous.aggregateSearch) === JSON.stringify(thinking.aggregateSearch)
+
   groupThinkingInfo.set(group, thinking)
-  let block = group.querySelector('.think-block') as HTMLElement | null
+  let block = existing
   if (!block) block = createThinkBlock(group, options.collapsed === true)
 
   block.dataset.status = thinking.status
   block.classList.toggle('is-thinking', thinking.status === 'thinking')
 
+  const head = block.querySelector('.think-head') as HTMLButtonElement | null
+  if (head) head.disabled = thinking.status === 'thinking'
+
   const title = block.querySelector('.think-title')
   if (title) title.textContent = thinkingTitle(thinking)
 
   const body = block.querySelector('.think-body') as HTMLElement | null
-  if (body) renderThinkingSegments(group, body, thinking.segments)
+  if (body && !sameBody) renderThinkingSegments(group, body, thinking.segments)
+
+  if (thinking.status === 'thinking') {
+    if (live) {
+      block.classList.add('is-open', 'is-live-thinking')
+      if (head) head.setAttribute('aria-expanded', 'true')
+      messages.classList.add('thinking-locked')
+      fitLiveThinkingBody(block)
+      updateScrollButton()
+    }
+    // 思考区始终自动跟随最新内容
+    if (body) body.scrollTop = body.scrollHeight
+    return
+  }
+
+  if (live && (wasThinking || previousStatus === undefined)) {
+    // 首次就收到 done/stopped 的实时块，也按固定高度收起，避免从自然高度突然塌陷
+    if (previousStatus === undefined) block.classList.add('is-live-thinking')
+    autoCollapseThinking(group, block, thinking.status)
+  }
 }
 
-function markThinkingStopped(group: HTMLElement): void {
+function finishThinkingBlock(group: HTMLElement, status: 'done' | 'stopped'): void {
   const block = group.querySelector('.think-block') as HTMLElement | null
-  if (!block) return
-  if (block.dataset.status !== 'thinking') return
+  if (!block || block.dataset.status !== 'thinking') return
   const previous = groupThinkingInfo.get(group)
   const thinking: ThinkingInfo = {
-    status: 'stopped',
+    status,
     segments: previous?.segments ?? [],
     aggregateSearch: previous?.aggregateSearch,
     elapsedSecs: previous?.elapsedSecs,
   }
   groupThinkingInfo.set(group, thinking)
-  block.dataset.status = 'stopped'
+  block.dataset.status = status
   block.classList.remove('is-thinking')
+  const head = block.querySelector('.think-head') as HTMLButtonElement | null
+  if (head) head.disabled = false
   const title = block.querySelector('.think-title')
   if (title) title.textContent = thinkingTitle(thinking)
+  autoCollapseThinking(group, block, status)
+}
+
+function markThinkingStopped(group: HTMLElement): void {
+  finishThinkingBlock(group, 'stopped')
 }
 
 function markThinkingDone(group: HTMLElement): void {
-  const block = group.querySelector('.think-block') as HTMLElement | null
-  if (!block) return
-  if (block.dataset.status !== 'thinking') return
-  const previous = groupThinkingInfo.get(group)
-  if (!previous) return
-  const thinking: ThinkingInfo = { ...previous, status: 'done' }
-  groupThinkingInfo.set(group, thinking)
-  block.dataset.status = 'done'
-  block.classList.remove('is-thinking')
-  const title = block.querySelector('.think-title')
-  if (title) title.textContent = thinkingTitle(thinking)
+  finishThinkingBlock(group, 'done')
 }
 
 
@@ -2918,6 +3103,7 @@ function removeThinking(): void {
 
 function clearMessages(): void {
   historyLandingGroup = null
+  clearSendAlign()
   historyHasOlder = false
   historyOlderLoading = false
   historyLazyArmed = false
@@ -2927,6 +3113,7 @@ function clearMessages(): void {
   historyLandingPending = false
   historyLoader.hidden = true
   messagesInner.replaceChildren()
+  messages.classList.remove('thinking-locked')
   messagesTail.style.height = '0px'
   streamingBody = null
   thinkingEl = null
@@ -3369,15 +3556,19 @@ function submit(): void {
   renderAttachmentTray()
   addThinking()
 
-  // 新消息顶到「顶栏下方 10px」，每次发消息都能从最上面开始看
-  const group = bubble.closest('.msg-group') as HTMLElement | null
-  // 第一条（空态→有内容态）不做滚动动画，直接落位
-  if (group) alignMessageToTop(group, !enteringContent)
-  updateScrollButton()
-
+  // 先清空输入框并恢复输入区高度，再对齐用户消息，
+  // 否则长文本刚发出去时输入区还很高，消息区高度不对，最后 5 行的落点会偏。
   busy = true
   input.value = ''
   autosize()
+
+  // 新消息顶到「顶栏下方 10px」，长消息只保留最后 5 行
+  const group = bubble.closest('.msg-group') as HTMLElement | null
+  // 第一条（空态→有内容态）不做滚动动画，直接落位
+  if (group) alignMessageToTop(group, !enteringContent)
+  if (group && enteringContent) scheduleSendAlign(group)
+  updateScrollButton()
+
   syncSendState()
   syncUserMessageActions()
   // 发送后光标留在输入框，方便接着写下一句
@@ -3396,32 +3587,31 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
         if (!ensured) break
         streamingBody = ensured.body
       }
-      removeThinking()
-
-      /*
-       * 已经渲染过页面 HTML 的气泡，不能被一次没有 HTML 的增量
-       * 降级成纯文本（网页收尾重排时偶尔会读到空 HTML）。
-       * 等下一次带 HTML 的更新即可。
-       */
-      if (!event.html && streamingBody.classList.contains('md')) {
-        updateScrollButton()
-        break
-      }
 
       const group = streamingBody.closest('.msg-group') as HTMLElement | null
-      const bodyWasEmpty = !(streamingBody.textContent || '').trim()
-      renderAiContent(streamingBody, event.text, event.html)
-
-      if (bodyWasEmpty && group?.querySelector('.think-block')) {
-        // 正文开始：思考标题立即切成「已思考…」，并把正文第一行滚到顶部
-        markThinkingDone(group)
-        const scrollBody = streamingBody
-        requestAnimationFrame(() => {
-          // answer-done 可能在同一帧到达，消息已经被清掉
-          if (scrollBody.isConnected) alignAnswerBodyToTop(scrollBody)
-        })
+      const thinkBlock = group?.querySelector('.think-block') as HTMLElement | null
+      if (group && thinkBlock) {
+        const status = thinkBlock.dataset.status
+        if (
+          status === 'thinking' ||
+          thinkBlock.classList.contains('is-collapsing') ||
+          thinkBlock.dataset.animating === '1'
+        ) {
+          // 主进程已经做了思考闸门；这里再兜一层，动画期间也不先吐正文
+          if (status !== 'stopped') {
+            pendingAnswers.set(group, { body: streamingBody, text: event.text, html: event.html })
+          }
+          updateScrollButton()
+          break
+        }
+        if (status === 'stopped') {
+          updateScrollButton()
+          break
+        }
       }
 
+      removeThinking()
+      renderStreamingAnswerUpdate(streamingBody, event.text, event.html)
       // 设计稿：生成过程中不自动滚动，只更新「滚动到底部」按钮
       updateScrollButton()
       break
@@ -3582,6 +3772,7 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
       // 展开动画结束，内容淡入
       app.classList.remove('content-enter')
       placeMessagesFade()
+      realignSendGroup()
 
       // 历史对话的落点：窗口动画结束后再精确对齐一次最后一条用户消息
       if (historyLandingPending && mode === 'content') {
@@ -3617,6 +3808,12 @@ window.ds?.onQuickEvent((event: QuickEvent) => {
         break
       }
       removeThinking()
+      const errorGroup = streamingBody?.closest('.msg-group') as HTMLElement | null
+      if (errorGroup) {
+        pendingAnswers.delete(errorGroup)
+        markThinkingStopped(errorGroup)
+      }
+      messages.classList.remove('thinking-locked')
       releaseTail()
       setStreamingState(streamingBody, false)
       streamingBody = null
@@ -4002,7 +4199,7 @@ document.addEventListener('keydown', (event) => {
   }
 })
 
-// 设计稿：鼠标移入窗口任意位置出现顶栏，移出后 2 秒自动消失
+// 鼠标进入窗口顶部 120px 热区才显示顶栏；移出热区或窗口后 1 秒自动消失
 function showTopbar(): void {
   if (mode !== 'content') return
   if (topbarTimer) window.clearTimeout(topbarTimer)
@@ -4019,11 +4216,15 @@ function scheduleTopbarHide(): void {
   }, TOPBAR_HIDE_DELAY)
 }
 
-app.addEventListener('mouseenter', showTopbar)
-// 兜底：面板是「在鼠标下面冒出来」的，那一刻不会有 mouseenter，
-// 所以还要听 mousemove
-app.addEventListener('mousemove', showTopbar)
-app.addEventListener('mouseleave', scheduleTopbarHide)
+function handleTopbarPointer(event: MouseEvent): void {
+  if (mode !== 'content') return
+  const top = app.getBoundingClientRect().top
+  if (event.clientY - top <= TOPBAR_SHOW_ZONE) showTopbar()
+  else scheduleTopbarHide()
+}
+
+window.addEventListener('mousemove', handleTopbarPointer)
+document.documentElement.addEventListener('mouseleave', scheduleTopbarHide)
 
 tbClose?.addEventListener('click', () => window.ds?.hideQuickWindow())
 tbNewChat?.addEventListener('click', () => {
@@ -4143,6 +4344,13 @@ window.addEventListener('resize', () => {
   syncAppWidth()
   syncListAnchor()
   placeMessagesFade()
+  realignSendGroup()
+  const liveBlock = messagesInner.querySelector('.think-block.is-live-thinking') as HTMLElement | null
+  if (liveBlock) {
+    fitLiveThinkingBody(liveBlock)
+    const body = liveBlock.querySelector('.think-body') as HTMLElement | null
+    if (body) body.scrollTop = body.scrollHeight
+  }
 })
 
 /*
